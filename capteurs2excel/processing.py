@@ -1,6 +1,8 @@
-"""Préparation des voies (fusion, filtres) et calculs du recap."""
+﻿"""Préparation des voies (fusion, filtres) et calculs du recap."""
+import re
 from dataclasses import replace
 
+import numpy as np
 import pandas as pd
 
 from .model import FAMILIES
@@ -147,3 +149,65 @@ def window_stats(chans, opts):
         s = c.data[mask(c.data.index)]
         overall[c.label] = (s.mean(), s.min(), s.max(), int(s.count()))
     return daily, overall, (d0, d1)
+
+
+# ---------------------------------------------------------------- VPD, degrés-jours, périodes
+SOIL = re.compile(r"soil|\bsol\b|substrat", re.IGNORECASE)
+
+
+def tetens(t, rh):
+    """VPD (kPa) = 0.6108 * exp(17.27 T / (T + 237.3)) * (1 - RH / 100)."""
+    return np.clip(0.6108 * np.exp(17.27 * t / (t + 237.3)) * (1 - rh / 100), 0, None)
+
+
+def air_t_channels(chans):
+    """Voies de température de l'air (les sondes de sol sont exclues)."""
+    return [c for c in chans if c.family == "T" and not SOIL.search(c.variable)]
+
+
+def vpd_series(chans):
+    """{capteur: VPD (kPa) à chaque mesure} pour les capteurs ayant une température et une RH ; les deux voies
+    sont appariées à l'horodatage le plus proche (tolérance : demi-pas de la voie la plus lente)."""
+    out = {}
+    air = air_t_channels(chans)
+    for sensor in dict.fromkeys(c.sensor for c in chans):
+        t = next((c for c in air if c.sensor == sensor), None)
+        h = next((c for c in chans if c.sensor == sensor and c.family == "RH"), None)
+        if t is None or h is None:
+            continue
+        steps = [c.data.index.to_series().diff().median() for c in (t, h)]
+        if any(pd.isna(x) for x in steps):
+            continue
+        a = t.data.rename("t").rename_axis("ts").reset_index()
+        b = h.data.rename("rh").rename_axis("ts").reset_index()
+        m = pd.merge_asof(a, b, on="ts", direction="nearest", tolerance=max(steps) / 2).dropna().set_index("ts")
+        if not m.empty:
+            out[sensor] = tetens(m["t"], m["rh"])
+    return out
+
+
+def daily_vpd(vpd):
+    return {k: v.groupby(v.index.normalize()).mean() for k, v in vpd.items()}
+
+
+def period_stats(chans, periods, opts, vpd):
+    """DataFrame (une ligne par période) ; colonnes MultiIndex (groupe, sous-colonne)."""
+    rows = []
+    for p in periods:
+        row = {}
+        for c in chans:
+            s = c.data[(c.data.index >= p.start) & (c.data.index < p.stop)]
+            for k, fn in (("Moy", "mean"), ("Min", "min"), ("Max", "max")):
+                row[(c.label, k)] = getattr(s, fn)() if len(s) else float("nan")
+        if opts.recap_vpd:
+            for sensor, v in vpd.items():
+                vs = v[(v.index >= p.start) & (v.index < p.stop)]
+                row[(f"{sensor} VPD (kPa)", "Moy")] = vs.mean() if len(vs) else float("nan")
+        if opts.recap_dj:
+            for c in air_t_channels(chans):
+                s = c.data[(c.data.index >= p.start) & (c.data.index < p.stop)]
+                dj = s.groupby(s.index.normalize()).mean() - opts.dj_base
+                row[(f"{c.label} DJ", "Σ DJ")] = (dj.clip(lower=0) if opts.dj_floor_zero else dj).sum() \
+                    if len(s) else float("nan")
+        rows.append(row)
+    return pd.DataFrame(rows, index=[p.name for p in periods])

@@ -14,7 +14,7 @@ FAMILIES = {
 }
 AXIS_LABELS = {"T": "Température", "RH": "RH", "DEW": "Point de rosée", "CO2": "CO2",
                "P": "Pression", "PAR": "Rayonnement", "OTHER": "Valeur"}
-DECIMALS = {"T": 1, "RH": 1, "DEW": 1, "CO2": 0, "P": 1, "PAR": 0, "OTHER": 2}
+DECIMALS = {"T": 1, "RH": 1, "DEW": 1, "CO2": 0, "P": 1, "PAR": 0, "OTHER": 2, "VPD": 2, "DJ": 1}
 
 
 @dataclass

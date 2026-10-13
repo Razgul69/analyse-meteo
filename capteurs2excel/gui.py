@@ -7,13 +7,16 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+import pandas as pd
+
 from . import APP_NAME, __version__
 from .model import FAMILIES
 from .options import LABELS, Options, load_options, save_options
 from .pipeline import run
+from .periods import detect_periods
 from .processing import prepare
 from .readers import SUPPORTED_EXT, load
-from .windows import detect_windows, pick_detect_channel
+from .windows import detect_windows, pick_channel
 
 FAM_BY_NAME = {v: k for k, v in FAMILIES.items()}
 
@@ -49,6 +52,7 @@ class App:
         self._tab_files(nb)
         self._tab_channels(nb)
         self._tab_recap(nb)
+        self._tab_periods(nb)
         self._tab_graphs(nb)
         self._tab_output(nb)
 
@@ -262,6 +266,8 @@ class App:
         self._field(g2, "recap_daynight", 1)
         self._field(g2, "day_start", 2)
         self._field(g2, "day_end", 3)
+        for i, n in enumerate(("recap_vpd", "recap_dj", "dj_base", "dj_floor_zero"), 4):
+            self._field(g2, n, i)
 
         g3 = ttk.LabelFrame(f, text="Analyse sur plage horaire", padding=6)
         g3.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=4, pady=4)
@@ -308,7 +314,7 @@ class App:
         except ValueError as e:
             messagebox.showerror(APP_NAME, str(e))
             return
-        ch = pick_detect_channel(chans, opts)
+        ch = pick_channel(chans, opts.window_detect_channel, opts.window_families)
         self.detected = detect_windows(ch.data, min_hours=opts.window_min_hours, sensitivity=opts.window_sensitivity)
         self.tv_win.delete(*self.tv_win.get_children())
         for i, w in enumerate(self.detected):
@@ -326,10 +332,110 @@ class App:
             self.vars["window_auto"].set(False)
             self.log(f"Plage manuelle : {w.start}–{w.end} (détection automatique désactivée).")
 
+    # ------------------------------------------------------------ onglet périodes
+    def _tab_periods(self, nb):
+        f = ttk.Frame(nb, padding=8)
+        nb.add(f, text="4. Périodes")
+        top = ttk.LabelFrame(f, text="Détection sur toute la plage de mesure", padding=6)
+        top.pack(fill="x", padx=4, pady=4)
+        self._field(top, "periods_enabled", 0)
+        self._field(top, "periods_auto", 1)
+        ttk.Label(top, text=LABELS["periods_channel"]).grid(row=2, column=0, sticky="w", padx=4, pady=2)
+        self.cb_period = ttk.Combobox(top, textvariable=self._var("periods_channel"), width=28)
+        self.cb_period.grid(row=2, column=1, sticky="w", padx=4)
+        self._field(top, "period_min_days", 3)
+        self._field(top, "period_sensitivity", 4)
+        ttk.Label(top, text="Phases de plusieurs jours où le profil journalier de la voie ne change pas. "
+                            "Si la détection automatique est cochée, le tableau ci-dessous est ignoré à la génération.",
+                  foreground="#595959", wraplength=900).grid(row=5, column=0, columnspan=3, sticky="w", padx=4, pady=4)
+
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", padx=4, pady=4)
+        ttk.Button(bar, text="Détecter maintenant", command=self.detect_periods_now).pack(side="left", padx=4)
+        ttk.Button(bar, text="Ajouter une période", command=self.add_period).pack(side="left", padx=4)
+        ttk.Button(bar, text="Supprimer la sélection", command=self.remove_period).pack(side="left", padx=4)
+        ttk.Label(bar, text="Double-clic sur Nom, Début ou Fin pour modifier (AAAA-MM-JJ). Modifier une période désactive "
+                            "la détection automatique.", foreground="#595959").pack(side="left", padx=8)
+        self.tv_per = self._tree(f, ("nom", "debut", "fin", "jours"), ("Nom", "Début", "Fin", "Jours"),
+                                 (220, 110, 110, 70))
+        self.tv_per.bind("<Double-1>", self._edit_period)
+        for row in self.opts.periods_manual:
+            self.tv_per.insert("", "end", values=self._period_values(*row))
+
+    @staticmethod
+    def _period_values(name, start, end):
+        try:
+            days = str((pd.Timestamp(end).normalize() - pd.Timestamp(start).normalize()).days + 1)
+        except (ValueError, TypeError):
+            days = ""
+        return (name, start, end, days)
+
+    def _periods_from_tree(self):
+        return [[v[0], v[1], v[2]] for v in (self.tv_per.item(i, "values") for i in self.tv_per.get_children())]
+
+    def add_period(self):
+        n = len(self.tv_per.get_children()) + 1
+        self.tv_per.insert("", "end", values=self._period_values(f"Période {n}", "", ""))
+        self.vars["periods_auto"].set(False)
+
+    def remove_period(self):
+        for i in self.tv_per.selection():
+            self.tv_per.delete(i)
+
+    def _edit_period(self, ev):
+        col = self.tv_per.identify_column(ev.x)
+        iid = self.tv_per.identify_row(ev.y)
+        idx = {"#1": 0, "#2": 1, "#3": 2}.get(col)
+        if not iid or idx is None:
+            return
+        x, y, w, h = self.tv_per.bbox(iid, col)
+        ed = ttk.Entry(self.tv_per)
+        ed.insert(0, self.tv_per.item(iid, "values")[idx])
+        ed.place(x=x, y=y, width=max(w, 100), height=h)
+        ed.focus_set()
+
+        def commit(_=None):
+            vals = [str(v) for v in self.tv_per.item(iid, "values")]
+            vals[idx] = ed.get().strip()
+            ed.destroy()
+            self.tv_per.item(iid, values=self._period_values(*vals[:3]))
+            self.vars["periods_auto"].set(False)
+
+        ed.bind("<Return>", commit)
+        ed.bind("<FocusOut>", commit)
+        ed.bind("<Escape>", lambda _: ed.destroy())
+
+    def detect_periods_now(self):
+        if not self.sources:
+            messagebox.showwarning(APP_NAME, "Ajouter au moins un fichier.")
+            return
+        try:
+            opts = self.collect_options()
+            chans, _ = prepare([c for s in self.sources for c in s.channels], opts, self.log)
+        except ValueError as e:
+            messagebox.showerror(APP_NAME, str(e))
+            return
+        sel = [c for c in chans if c.label == opts.periods_channel] or chans
+        what = sel[0].label if len(sel) == 1 else f"{len(sel)} voies"
+        found = detect_periods([c.data for c in sel], min_days=opts.period_min_days,
+                               sensitivity=opts.period_sensitivity)
+        if not found:
+            self.log(f"Aucune période distincte détectée sur {what} (essayer une sensibilité plus fine ou une "
+                     "autre voie).")
+            return
+        self.tv_per.delete(*self.tv_per.get_children())
+        for p in found:
+            self.tv_per.insert("", "end", values=self._period_values(p.name, f"{p.start:%Y-%m-%d}",
+                                                                     f"{p.end:%Y-%m-%d}"))
+        self.vars["periods_enabled"].set(True)
+        self.vars["periods_auto"].set(False)
+        self.log(f"{len(found)} période(s) détectée(s) sur {what} : modifiables dans le tableau "
+                 "(détection automatique désactivée).")
+
     # ------------------------------------------------------------ onglet graphiques
     def _tab_graphs(self, nb):
         f = ttk.Frame(nb, padding=8)
-        nb.add(f, text="4. Graphiques")
+        nb.add(f, text="5. Graphiques")
         g1 = ttk.LabelFrame(f, text="Contenu", padding=6)
         g1.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
         for i, n in enumerate(("graphs_enabled", "graph_overlay", "graph_per_channel", "show_raw", "common_scales",
@@ -361,7 +467,7 @@ class App:
     # ------------------------------------------------------------ onglet sortie
     def _tab_output(self, nb):
         f = ttk.Frame(nb, padding=8)
-        nb.add(f, text="5. Sortie")
+        nb.add(f, text="6. Sortie")
         ttk.Label(f, text=LABELS["output_dir"]).grid(row=0, column=0, sticky="w", padx=4, pady=4)
         ttk.Entry(f, textvariable=self._var("output_dir"), width=70).grid(row=0, column=1, sticky="we", padx=4)
         ttk.Button(f, text="Parcourir…", command=self.browse_dir).grid(row=0, column=2, padx=4)
@@ -408,7 +514,9 @@ class App:
                     "☑" if c.include else "☐", c.sensor, c.variable, c.unit, FAMILIES.get(c.family, c.family),
                     c.source, len(c.data), _fmt_dt(c.data.index.min()), _fmt_dt(c.data.index.max())))
         if hasattr(self, "cb_detect"):
-            self.cb_detect["values"] = [c.label for s in self.sources for c in s.channels if c.include]
+            labels = [c.label for s in self.sources for c in s.channels if c.include]
+            self.cb_detect["values"] = labels
+            self.cb_period["values"] = labels
 
     # ------------------------------------------------------------ génération
     def collect_options(self) -> Options:
@@ -432,6 +540,7 @@ class App:
             else:
                 kw[name] = str(raw).strip()
         kw["window_families"] = [k for k, v in self.win_fam.items() if v.get()]
+        kw["periods_manual"] = self._periods_from_tree()
         scales = {}
         for k, (on, lo, hi) in self.scale_vars.items():
             if on.get():

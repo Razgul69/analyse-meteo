@@ -13,8 +13,8 @@ Formats lus : EasyLog (SN1 à SN4), trames CO2, Campbell (TOA5), Yocto, CSV avec
 
 | Onglet | Contenu |
 |---|---|
-| README | sources, voies, traitements et options utilisés |
-| RECAP | statistiques globales, tableaux journaliers (moyenne / min / max), jour/nuit, analyse d'une plage horaire, plages détectées |
+| README | dictionnaire des colonnes de chaque onglet (origine, unité, pas, formule) |
+| RECAP | statistiques globales, tableaux journaliers (moyenne / min / max), jour/nuit, analyse d'une plage horaire, plages détectées, tableau par périodes |
 | Graph | graphiques PNG (mesures brutes + lissage LOESS, échelles communes par famille) |
 | Graph_Excel / GRAPH_DATA | mêmes graphiques en objets Excel natifs modifiables, et leurs données |
 | DATA | mesures des fichiers sources, sans correction de valeur |
@@ -23,6 +23,8 @@ Formats lus : EasyLog (SN1 à SN4), trames CO2, Campbell (TOA5), Yocto, CSV avec
 
 - LOESS (span, itérations), mesures brutes, échelles communes ou fixes, graphiques par famille ou par voie.
 - Plage horaire manuelle ou **détection automatique** (profil journalier médian découpé en paliers ; la plage la plus contrastée est retenue).
+- **Périodes** sur toute la plage de mesure : détection automatique des phases de plusieurs jours (toutes les voies ou une voie), puis tableau modifiable (noms, dates de début et de fin).
+- Colonnes optionnelles du tableau journalier : **VPD** (Tetens) et **degrés-jours** (jour + somme cumulée, température de base modifiable dans Excel).
 - Période, rééchantillonnage, fusion des voies identiques, tableau jour / nuit.
 
 ## Depuis les sources

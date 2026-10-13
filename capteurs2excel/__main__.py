@@ -21,6 +21,10 @@ def main(argv=None):
     p.add_argument("--weeks", type=int, default=3)
     p.add_argument("--auto-window", action="store_true", help="détecte la plage horaire la plus contrastée")
     p.add_argument("--no-excel-charts", action="store_true", help="sans graphiques Excel natifs")
+    p.add_argument("--vpd", action="store_true", help="colonne VPD dans le tableau journalier")
+    p.add_argument("--dj", action="store_true", help="colonnes degrés-jours (jour + cumul)")
+    p.add_argument("--base-temp", type=float, default=10.0, help="température de base des degrés-jours")
+    p.add_argument("--periods", action="store_true", help="détecte et tabule les périodes de la mesure")
     a = p.parse_args(argv)
 
     out = Path(a.output)
@@ -28,7 +32,8 @@ def main(argv=None):
     opts = Options(output_dir=str(out.parent.resolve()), output_name=out.name, loess=not a.no_loess,
                    loess_span=a.span, resample_min=a.resample, include_data_sheet=not a.no_data,
                    export_png=not a.no_png, window_start=ws, window_end=we, window_weeks=a.weeks,
-                   window_auto=a.auto_window, excel_charts=not a.no_excel_charts)
+                   window_auto=a.auto_window, excel_charts=not a.no_excel_charts, recap_vpd=a.vpd, recap_dj=a.dj,
+                   dj_base=a.base_temp, periods_enabled=a.periods)
     sources = []
     for f in a.files:
         s = load(f)

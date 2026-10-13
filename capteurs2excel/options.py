@@ -30,6 +30,10 @@ class Options:
     recap_daynight: bool = False
     day_start: str = "06:00"
     day_end: str = "18:00"
+    recap_vpd: bool = False
+    recap_dj: bool = False
+    dj_base: float = 10.0
+    dj_floor_zero: bool = False
     window_enabled: bool = True
     window_start: str = "10:30"
     window_end: str = "13:30"
@@ -39,6 +43,12 @@ class Options:
     window_detect_channel: str = ""
     window_min_hours: float = 1.5
     window_sensitivity: float = 0.08
+    periods_enabled: bool = False
+    periods_auto: bool = True
+    periods_channel: str = ""
+    period_min_days: float = 2.0
+    period_sensitivity: float = 0.15
+    periods_manual: list = field(default_factory=list)  # [[nom, début, fin], ...]
     # graphiques
     graphs_enabled: bool = True
     graph_overlay: bool = True
@@ -83,6 +93,17 @@ class Options:
             err.append("Sensibilité de détection : valeur entre 0 et 1.")
         if self.window_min_hours <= 0:
             err.append("Durée minimale d'une plage : valeur positive attendue.")
+        if not 0 < self.period_sensitivity <= 1:
+            err.append("Sensibilité des périodes : valeur entre 0 et 1.")
+        if self.period_min_days <= 0:
+            err.append("Durée minimale d'une période : valeur positive attendue.")
+        for i, row in enumerate(self.periods_manual, 1):
+            try:
+                a, b = pd.Timestamp(row[1]), pd.Timestamp(row[2])
+                if a > b:
+                    err.append(f"Période {i} : le début est après la fin.")
+            except (ValueError, IndexError, TypeError):
+                err.append(f"Période {i} : dates invalides (AAAA-MM-JJ).")
         if not 0 <= self.raw_alpha <= 1:
             err.append("Transparence mesures brutes : valeur entre 0 et 1.")
         for name in ("resample_min", "trim_first", "trim_last", "window_weeks", "loess_iter", "co2_tick", "excel_max_points"):
@@ -116,6 +137,10 @@ LABELS = {
     "recap_daynight": "Tableau jour / nuit",
     "day_start": "Début du jour",
     "day_end": "Fin du jour",
+    "recap_vpd": "Colonne VPD (kPa) dans le tableau journalier",
+    "recap_dj": "Colonnes degrés-jours (jour + somme cumulée)",
+    "dj_base": "Température de base des degrés-jours (°C)",
+    "dj_floor_zero": "Ne pas compter les degrés-jours négatifs",
     "window_enabled": "Analyse plage horaire",
     "window_start": "Début plage horaire",
     "window_end": "Fin plage horaire",
@@ -125,6 +150,12 @@ LABELS = {
     "window_detect_channel": "Voie utilisée pour la détection",
     "window_min_hours": "Durée minimale d'une plage (h)",
     "window_sensitivity": "Sensibilité (fraction de l'amplitude, petit = plus fin)",
+    "periods_enabled": "Tableau par périodes sur toute la plage de mesure",
+    "periods_auto": "Détection automatique des périodes à la génération",
+    "periods_channel": "Voie utilisée pour la détection (vide = toutes les voies)",
+    "period_min_days": "Durée minimale d'une période (jours)",
+    "period_sensitivity": "Sensibilité (fraction de l'amplitude, petit = plus fin)",
+    "periods_manual": "Périodes manuelles",
     "graphs_enabled": "Graphiques",
     "graph_overlay": "Graphique par famille (voies superposées)",
     "graph_per_channel": "Graphique par voie",

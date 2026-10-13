@@ -3,10 +3,11 @@ from datetime import datetime
 
 import pandas as pd
 import xlsxwriter
+import xlsxwriter.utility
 
 from . import APP_NAME, __version__
 from .model import DECIMALS, FAMILIES
-from .options import LABELS
+from .processing import air_t_channels
 from .excel_charts import DATA_SHEET, add_excel_charts, write_graph_data
 
 MAX_ROWS = 1_048_575
@@ -24,6 +25,7 @@ class _Fmt:
         self.cell = wb.add_format({"border": 1, "border_color": "#BFBFBF"})
         self.wrap = wb.add_format({"border": 1, "border_color": "#BFBFBF", "text_wrap": True, "valign": "top"})
         self.bold = wb.add_format({"bold": True, "border": 1, "border_color": "#BFBFBF"})
+        self.input = wb.add_format({"bg_color": "#FFF2CC", "border": 1, "bold": True, "num_format": "0.0"})
         self.note = wb.add_format({"italic": True, "font_color": "#595959"})
         self.date = wb.add_format({"num_format": "dd/mm/yyyy", "border": 1, "border_color": "#BFBFBF"})
         self.dt = wb.add_format({"num_format": "dd/mm/yyyy hh:mm:ss", "border": 1, "border_color": "#BFBFBF"})
@@ -81,102 +83,144 @@ def _fmt_td(td):
 
 
 # ---------------------------------------------------------------- README
-def _readme(ws, f, ctx):
-    opts, sources, chans = ctx["opts"], ctx["sources"], ctx["chans"]
-    ws.set_column(0, 0, 34)
-    ws.set_column(1, 1, 22)
-    ws.set_column(2, 9, 16)
-    ws.write(0, 0, f"{APP_NAME} v{__version__} – rapport capteurs", f.title)
-    ws.write(1, 0, f"Généré le {datetime.now():%d/%m/%Y %H:%M} – fichier : {opts.output_path}")
-    r = 3
-    ws.write(r, 0, "Contenu des onglets", f.h1)
-    tabs = [("README", "Ce descriptif : sources, voies, traitements et options utilisés."),
-            ("RECAP", "Statistiques globales, tableaux journaliers (moyenne / min / max), jour/nuit, "
-                      "analyse sur plage horaire."),
-            ("Graph", "Graphiques par famille de mesure (images PNG, échelles communes).")]
-    if ctx["excel_charts"]:
-        tabs += [("Graph_Excel", "Mêmes graphiques en objets Excel natifs, modifiables."),
-                 (DATA_SHEET, "Points des graphiques Excel (mesures éclairècies et courbe LOESS calculée).")]
-    tabs.append(("DATA", "Mesures des fichiers sources, une colonne par voie, sans correction de valeur."))
-    for name, txt in tabs:
-        r += 1
-        ws.write(r, 0, name, f.bold)
-        ws.write(r, 1, txt)
+def _letter(i):
+    return xlsxwriter.utility.xl_col_to_name(i)
 
-    r += 2
-    ws.write(r, 0, "Fichiers sources", f.h1)
+
+def _dictionary(ctx):
+    """Lignes (onglet, tableau, colonne, en-tête, description, capteur / source / calcul, pas natif, unité)."""
+    opts, chans, segs = ctx["opts"], ctx["chans"], ctx["segments"]
+    wdaily, woverall, _ = ctx["window"]
+    air = air_t_channels(chans)
     rows = []
-    for s in sources:
-        meta = "; ".join(f"{k} : {v}" for k, v in s.meta.items() if v)
-        rows.append((s.name, s.fmt, s.encoding, s.sensors, meta, s.start, s.end, _fmt_td(s.interval), s.n_rows,
-                     " ".join(s.warnings)))
-    r = _table(ws, f, r + 1, ["Fichier", "Format", "Encodage", "Capteurs", "Métadonnées", "Début", "Fin",
-                              "Pas médian", "Lignes", "Remarques"], rows,
-               [f.wrap, None, None, f.wrap, f.wrap, f.dt, f.dt, None, None, f.wrap])
 
-    r += 1
-    ws.write(r, 0, "Voies exportées", f.h1)
-    rows = [(c.column, c.source, c.fmt, FAMILIES.get(c.family, c.family), c.unit, c.serial,
-             int(c.data.count()), c.data.index.min(), c.data.index.max()) for c in chans]
-    r = _table(ws, f, r + 1, ["Voie (colonne DATA)", "Source(s)", "Format", "Famille", "Unité", "N° série",
-                              "Points", "Début", "Fin"], rows,
-               [f.wrap, f.wrap, None, None, None, None, None, f.dt, f.dt])
+    def add(tab, table, header, desc, src="", col="", step="", unit=""):
+        rows.append((tab, table, col, header, desc, src, step, unit))
 
-    r += 1
-    ws.write(r, 0, "Traitements appliqués", f.h1)
-    steps = ctx["steps"] or ["Aucun : les valeurs de DATA sont identiques à celles des fichiers sources."]
-    for st in steps:
-        r += 1
-        ws.write(r, 0, "• " + st)
-    r += 1
-    ws.write(r, 0, "Aucune valeur de mesure n'est modifiée par l'application.", f.note)
+    if opts.include_data_sheet:
+        add("DATA", "Mesures", "Horodatage", "Date et heure de la mesure.", col="A", unit="jj/mm/aaaa hh:mm:ss")
+        add("DATA", "Mesures", "Date", "Jour de la mesure (pour filtrer ou regrouper par jour).", col="B", unit="date")
+        add("DATA", "Mesures", "Heure", "Heure de la mesure.", col="C", unit="hh:mm:ss")
+        for i, c in enumerate(chans):
+            step = c.data.index.to_series().diff().median()
+            add("DATA", "Mesures", c.column,
+                f"{FAMILIES.get(c.family, c.family)} – {c.variable} – capteur {c.sensor}. Valeur brute du fichier source.",
+                f"{c.source} ({c.fmt})" + (f", n° série {c.serial}" if c.serial else ""), _letter(3 + i),
+                _fmt_td(step), c.unit)
 
-    r += 2
-    ws.write(r, 0, "Options", f.h1)
-    keys = ["resample_min", "start", "end", "trim_first", "trim_last", "merge_same", "recap_daily",
-            "recap_daynight", "day_start", "day_end", "window_enabled", "window_start", "window_end", "window_weeks",
-            "window_families", "window_auto", "window_detect_channel", "window_min_hours", "window_sensitivity",
-            "graphs_enabled", "excel_charts", "excel_max_points", "loess", "loess_span", "loess_iter", "show_raw",
-            "raw_alpha",
-            "line_width", "common_scales", "manual_scales", "co2_tick", "fig_width", "fig_height", "dpi"]
-    for k in keys:
-        v = getattr(opts, k)
-        if isinstance(v, bool):
-            v = "oui" if v else "non"
-        elif isinstance(v, list):
-            v = ", ".join(FAMILIES.get(x, x) for x in v) or "—"
-        elif isinstance(v, dict):
-            v = "; ".join(f"{FAMILIES.get(a, a)} {b[0]}–{b[1]}" for a, b in v.items()) or "auto"
-        r += 1
-        ws.write(r, 0, LABELS.get(k, k), f.cell)
-        ws.write(r, 1, str(v) if v != "" else "—", f.cell)
-    if ctx["scales"]:
-        r += 1
-        ws.write(r, 0, "Échelles utilisées", f.cell)
-        ws.write(r, 1, "; ".join(f"{FAMILIES.get(k, k)} {a:.1f}–{b:.1f}" for k, (a, b) in ctx["scales"].items()),
-                 f.cell)
-    if ctx["pngs"] and opts.export_png:
-        r += 2
-        ws.write(r, 0, "Images PNG", f.h1)
-        for _, p in ctx["pngs"]:
-            r += 1
-            ws.write(r, 0, str(p))
+    u = "unité de la voie"
+    for h, d, unit in (("Voie", "Capteur et variable mesurée.", ""), ("Famille", "Famille de mesure.", ""),
+                       ("Unité", "Unité de la voie.", ""), ("N", "Nombre de mesures valides.", "nombre"),
+                       ("Moyenne", "Moyenne arithmétique de toutes les mesures.", u),
+                       ("Min", "Plus petite mesure.", u), ("Max", "Plus grande mesure.", u),
+                       ("Écart-type", "Écart-type de l'échantillon.", u),
+                       ("Début / Fin", "Première et dernière mesure de la voie.", "date")):
+        add("RECAP", "Statistiques globales", h, d, "Toute la période", unit=unit)
+
+    if segs:
+        for h, d, unit in (("Plage", "Palier horaire stable d'un jour à l'autre.", ""),
+                           ("Début / Fin", "Heures de début et de fin du palier (un palier peut passer minuit).",
+                            "hh:mm"),
+                           ("Durée (h)", "Durée du palier.", "h"),
+                           ("Moyenne / Min / Max / N", "Statistiques des mesures dans le palier, tous jours confondus.",
+                            u),
+                           ("Retenue", "« oui » : palier le plus éloigné du niveau médian du profil, utilisé comme "
+                                       "plage horaire.", "")):
+            add("RECAP", "Plages horaires détectées", h, d, f"Profil journalier médian de {ctx['detect_label']}",
+                unit=unit)
+
+    if opts.window_enabled and woverall:
+        add("RECAP", f"Plage {opts.window_start}–{opts.window_end}", "Moyenne / Min / Max / N",
+            "Statistiques des mesures comprises dans la plage horaire, sur la période indiquée dans le titre.",
+            "Familles choisies dans l'application", unit=u)
+        if not wdaily.empty:
+            add("RECAP", f"Plage {opts.window_start}–{opts.window_end} – détail", "<voie> Moy / Min / Max / N",
+                "Mêmes statistiques, jour par jour. La dernière ligne donne la moyenne de la période.", unit=u)
+
+    if opts.recap_daily or opts.recap_vpd or opts.recap_dj:
+        add("RECAP", "Tableau journalier", "Date", "Jour calendaire (00:00 à 24:00).", unit="date")
+        if opts.recap_daily:
+            add("RECAP", "Tableau journalier", "<voie> Moy / Min / Max",
+                "Moyenne, minimum et maximum des mesures du jour pour chaque voie.", unit=u)
+        if opts.recap_vpd:
+            add("RECAP", "Tableau journalier", "<capteur> VPD (kPa) – Moy",
+                "Déficit de pression de vapeur de l'air, moyenne du jour.",
+                "Calcul de Tetens à chaque mesure : 0.6108 · e^(17.27·T / (T + 237.3)) · (1 − RH / 100), avec la "
+                "température de l'air et la RH du même capteur (appariées à l'horodatage le plus proche), "
+                "puis moyenne du jour.", unit="kPa")
+        if opts.recap_dj and air:
+            add("RECAP", "Tableau journalier", "<voie> Degrés-jours – DJ jour",
+                "Degrés-jours du jour = température moyenne du jour − température de base"
+                + (" (0 si négatif)." if opts.dj_floor_zero else "."),
+                "Formule Excel ; la température de base est la cellule jaune au-dessus du tableau (modifiable).",
+                unit="°C·j")
+            add("RECAP", "Tableau journalier", "<voie> Degrés-jours – Σ DJ",
+                "Somme cumulée des degrés-jours depuis le premier jour.", "Formule Excel (cumul de la colonne DJ jour).",
+                unit="°C·j")
+    if opts.recap_daynight:
+        add("RECAP", "Jour / nuit", "<voie> Jour / Nuit",
+            f"Moyenne du jour ({opts.day_start}–{opts.day_end}) et de la nuit (le reste) ; la nuit après minuit est "
+            "rattachée à la veille.", unit=u)
+
+    if ctx["periods"]:
+        t = "Périodes"
+        add("RECAP", t, "Période / Début / Fin / Jours",
+            "Phase de la mesure : nom, premier et dernier jour inclus, nombre de jours.", ctx["period_label"])
+        add("RECAP", t, "<voie> Moy / Min / Max", "Statistiques des mesures de la voie sur la période.", unit=u)
+        if opts.recap_vpd and ctx["vpd"]:
+            add("RECAP", t, "<capteur> VPD (kPa) – Moy", "VPD moyen sur la période.", "Voir Tableau journalier",
+                unit="kPa")
+        if opts.recap_dj and air:
+            add("RECAP", t, "<voie> DJ – Σ DJ", "Somme des degrés-jours des jours de la période.",
+                f"Moyenne du jour − {opts.dj_base:g} °C", unit="°C·j")
+
+    if ctx["excel_charts"]:
+        add("GRAPH_DATA", "Points des graphiques Excel", "G<n> <voie> – horodatage",
+            "Date et heure du point (n = numéro du graphique dans Graph_Excel).", unit="date")
+        add("GRAPH_DATA", "Points des graphiques Excel", "G<n> <voie>",
+            "Mesure (éclaircie à 3000 points max. par courbe par défaut).", unit=u)
+        if opts.loess:
+            add("GRAPH_DATA", "Points des graphiques Excel", "G<n> <voie> (LOESS)",
+                f"Courbe lissée LOESS (span {opts.loess_span}) calculée par l'application.", unit=u)
+    return rows
+
+
+def _readme(ws, f, ctx):
+    for c, w in enumerate((12, 30, 6, 32, 70, 48, 10, 18)):
+        ws.set_column(c, c, w)
+    ws.write(0, 0, f"{APP_NAME} v{__version__} – README : description des colonnes", f.title)
+    ws.write(1, 0, f"Généré le {datetime.now():%d/%m/%Y %H:%M}. Les valeurs de mesure ne sont pas modifiées par "
+                   "l'application.", f.note)
+    r = 3
+    tabs = [("README", "ce descriptif"), ("RECAP", "tableaux de synthèse"), ("Graph", "graphiques PNG")]
+    if ctx["excel_charts"]:
+        tabs += [("Graph_Excel", "graphiques Excel modifiables"), (DATA_SHEET, "points de ces graphiques")]
+    if ctx["opts"].include_data_sheet:
+        tabs.append(("DATA", "mesures brutes"))
+    ws.write(r, 0, "Onglets : " + " | ".join(f"{a} = {b}" for a, b in tabs))
+    ws.write(r + 2, 0, "Dictionnaire des colonnes", f.h1)
+    rows = _dictionary(ctx)
+    _table(ws, f, r + 3, ["Onglet", "Tableau", "Col.", "En-tête", "Description", "Capteur / source / calcul",
+                          "Pas natif", "Unité"], rows, [f.bold, f.wrap, f.cell, f.wrap, f.wrap, f.wrap, f.cell, f.wrap])
+    ws.freeze_panes(r + 4, 0)
 
 
 # ---------------------------------------------------------------- RECAP
-def _multi_header(ws, f, r, first, groups, subs):
-    """Deux lignes d'en-tête : groupe fusionné puis sous-colonnes (écriture ligne par ligne : mode mémoire constante)."""
-    ws.write(r, 0, "", f.hdr)
-    c = 1
-    for g in groups:
+def _multi_header(ws, f, r, firsts, groups):
+    """Deux lignes d'en-tête : groupe fusionné puis sous-colonnes. Une ligne à la fois (mode mémoire constante)."""
+    for j in range(len(firsts)):
+        ws.write(r, j, "", f.hdr)
+    c = len(firsts)
+    for g, subs in groups:
         if len(subs) > 1:
             ws.merge_range(r, c, r, c + len(subs) - 1, g, f.hdr)
         else:
             ws.write(r, c, g, f.hdr)
         c += len(subs)
-    ws.write(r + 1, 0, first, f.hdr)
-    c = 1
-    for _ in groups:
+    for j, name in enumerate(firsts):
+        ws.write(r + 1, j, name, f.hdr)
+    c = len(firsts)
+    for _, subs in groups:
         for s in subs:
             ws.write(r + 1, c, s, f.hdr)
             c += 1
@@ -186,6 +230,12 @@ def _multi_header(ws, f, r, first, groups, subs):
 def _recap(ws, f, ctx):
     opts, chans = ctx["opts"], ctx["chans"]
     fam_of = {c.label: c.family for c in chans}
+
+    def fam(group):
+        if group.endswith("VPD (kPa)"):
+            return "VPD"
+        return "DJ" if group.endswith(" DJ") or "Degrés-jours" in group else fam_of.get(group, "OTHER")
+
     t0 = min(c.data.index.min() for c in chans)
     t1 = max(c.data.index.max() for c in chans)
     ws.set_column(0, 0, 30)
@@ -234,28 +284,62 @@ def _recap(ws, f, ctx):
             ws.write_number(rr, 4, n, f.cell)
         r = rr + 2
 
-    def daily_block(r, title, df, subs_map):
+    def daily_block(r, title, df, subs_map, extras=(), base_cell=None):
         ws.write(r, 0, title, f.h1)
         labels = list(dict.fromkeys(df.columns.get_level_values(0)))
         subs = list(subs_map)
-        r = _multi_header(ws, f, r + 1, "Date", labels, list(subs_map.values()))
+        groups = [(lab, list(subs_map.values())) for lab in labels] + [(e["group"], e["subs"]) for e in extras]
+        r = _multi_header(ws, f, r + 1, ["Date"], groups)
+        first = r
+        mean_col = {lab: 1 + i * len(subs) + subs.index("mean") for i, lab in enumerate(labels)} \
+            if "mean" in subs else {}
+        cum = {e["group"]: 0.0 for e in extras if e["kind"] == "dj"}
         for day, row in df.iterrows():
             ws.write_datetime(r, 0, day.to_pydatetime(), f.date)
             c = 1
             for lab in labels:
                 for s in subs:
-                    v = row.get((lab, s))
-                    if s == "count":
-                        _val(ws, r, c, v, f.cell)
-                    else:
-                        _val(ws, r, c, v, f.num(fam_of[lab]))
+                    _val(ws, r, c, row.get((lab, s)), f.cell if s == "count" else f.num(fam_of[lab]))
                     c += 1
+            for e in extras:
+                if e["kind"] == "vpd":
+                    _val(ws, r, c, e["series"].get(day), f.num("VPD"))
+                    c += 1
+                    continue
+                m = row.get((e["label"], "mean"))
+                src = xlsxwriter.utility.xl_rowcol_to_cell(r, mean_col[e["label"]])
+                ok = m is not None and m == m
+                dj = (max(m - opts.dj_base, 0) if opts.dj_floor_zero else m - opts.dj_base) if ok else ""
+                expr = f"MAX({src}-{base_cell},0)" if opts.dj_floor_zero else f"{src}-{base_cell}"
+                ws.write_formula(r, c, f'=IF(ISNUMBER({src}),{expr},"")', f.num("DJ"), dj)
+                if ok:
+                    cum[e["group"]] += dj
+                top = xlsxwriter.utility.xl_rowcol_to_cell(first, c, row_abs=True)
+                cur = xlsxwriter.utility.xl_rowcol_to_cell(r, c)
+                ws.write_formula(r, c + 1, f'=IF(ISNUMBER({cur}),SUM({top}:{cur}),"")', f.num("DJ"),
+                                 cum[e["group"]] if ok else "")
+                c += 2
             r += 1
         return r
 
-    if opts.recap_daily and not ctx["daily"].empty:
-        r = daily_block(r, "Tableau journalier – ensemble de la période", ctx["daily"],
-                        {"mean": "Moy", "min": "Min", "max": "Max"}) + 1
+    show_daily = (opts.recap_daily or opts.recap_vpd or opts.recap_dj) and not ctx["daily"].empty
+    if show_daily:
+        daily = ctx["daily"]
+        labels = set(daily.columns.get_level_values(0))
+        extras = [{"kind": "vpd", "group": f"{sensor} VPD (kPa)", "subs": ["Moy"], "series": ser}
+                  for sensor, ser in ctx["vpd"].items()]
+        base_cell = None
+        if opts.recap_dj:
+            djs = [c for c in air_t_channels(chans) if c.label in labels]
+            if djs:
+                ws.write(r, 0, "Température de base des degrés-jours (°C) – modifiable", f.bold)
+                ws.write_number(r, 1, opts.dj_base, f.input)
+                base_cell = xlsxwriter.utility.xl_rowcol_to_cell(r, 1, row_abs=True, col_abs=True)
+                r += 2
+                extras += [{"kind": "dj", "group": f"{c.label} Degrés-jours", "subs": ["DJ jour", "Σ DJ"],
+                            "label": c.label} for c in djs]
+        r = daily_block(r, "Tableau journalier – ensemble de la période", daily,
+                        {"mean": "Moy", "min": "Min", "max": "Max"}, extras, base_cell) + 1
 
     if opts.recap_daynight and not ctx["daynight"].empty:
         r = daily_block(r, f"Moyennes jour ({opts.day_start}–{opts.day_end}) / nuit", ctx["daynight"],
@@ -273,6 +357,23 @@ def _recap(ws, f, ctx):
                 c += 1
             ws.write_number(r, c, n, f.bold)
             c += 1
+        r += 2
+
+    if ctx["periods"]:
+        pdf = ctx["period_df"]
+        ws.write(r, 0, f"Périodes sur toute la plage de mesure – {ctx['period_label']}", f.h1)
+        groups = {}
+        for g, s in pdf.columns:
+            groups.setdefault(g, []).append(s)
+        r = _multi_header(ws, f, r + 1, ["Période", "Début", "Fin", "Jours"], list(groups.items()))
+        for p, vals in zip(ctx["periods"], pdf.to_numpy()):
+            ws.write(r, 0, p.name, f.bold)
+            ws.write_datetime(r, 1, p.start.to_pydatetime(), f.date)
+            ws.write_datetime(r, 2, p.end.to_pydatetime(), f.date)
+            ws.write_number(r, 3, p.days, f.cell)
+            for c, ((g, _), v) in enumerate(zip(pdf.columns, vals), 4):
+                _val(ws, r, c, v, f.num(fam(g)))
+            r += 1
     ws.freeze_panes(0, 1)
 
 

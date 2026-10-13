@@ -1,4 +1,4 @@
-"""Détection automatique de plages horaires stables sur le profil journalier médian d'une voie."""
+﻿"""Détection automatique de plages horaires stables sur le profil journalier médian d'une voie."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -25,23 +25,23 @@ def _hhmm(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
-def _split(y, lo, hi, pen, min_piece, out):
-    """Segmentation binaire : coupe tant que le gain de variance dépasse `pen`."""
+def split_levels(y, lo, hi, pen, min_piece, out):
+    """Segmentation binaire (y 1D ou n x k) : coupe tant que le gain de variance dépasse `pen`."""
     n = hi - lo
     if n >= 2 * min_piece:
         seg = y[lo:hi]
-        c, c2 = np.cumsum(seg), np.cumsum(seg ** 2)
-        total = c2[-1] - c[-1] ** 2 / n
+        c, c2 = np.cumsum(seg, axis=0), np.cumsum(seg ** 2, axis=0)
+        total = np.sum(c2[-1] - c[-1] ** 2 / n)
         best_k, best_gain = None, 0.0
         for k in range(min_piece, n - min_piece + 1):
-            left = c2[k - 1] - c[k - 1] ** 2 / k
-            right = (c2[-1] - c2[k - 1]) - (c[-1] - c[k - 1]) ** 2 / (n - k)
+            left = np.sum(c2[k - 1] - c[k - 1] ** 2 / k)
+            right = np.sum((c2[-1] - c2[k - 1]) - (c[-1] - c[k - 1]) ** 2 / (n - k))
             gain = total - left - right
             if gain > best_gain:
                 best_gain, best_k = gain, k
         if best_k is not None and best_gain > pen:
-            _split(y, lo, lo + best_k, pen, min_piece, out)
-            _split(y, lo + best_k, hi, pen, min_piece, out)
+            split_levels(y, lo, lo + best_k, pen, min_piece, out)
+            split_levels(y, lo + best_k, hi, pen, min_piece, out)
             return
     out.append([lo, hi])
 
@@ -73,7 +73,7 @@ def detect_windows(s: pd.Series, bin_min=15, min_hours=1.5, sensitivity=0.08):
     yr = np.roll(y, -jump)
 
     segs = []
-    _split(yr, 0, nb, 2 * delta ** 2, 2, segs)
+    split_levels(yr, 0, nb, 2 * delta ** 2, 2, segs)
 
     def level(sg):
         return yr[sg[0]:sg[1]].mean()
@@ -120,12 +120,12 @@ def detect_windows(s: pd.Series, bin_min=15, min_hours=1.5, sensitivity=0.08):
     return out
 
 
-def pick_detect_channel(chans, opts):
-    """Voie utilisée pour la détection : choix explicite, sinon première voie des familles analysées."""
+def pick_channel(chans, label, families):
+    """Voie utilisée pour une détection : choix explicite, sinon première voie des familles indiquées."""
     for c in chans:
-        if opts.window_detect_channel and c.label == opts.window_detect_channel:
+        if label and c.label == label:
             return c
     for c in chans:
-        if c.family in opts.window_families:
+        if c.family in families:
             return c
     return chans[0] if chans else None
