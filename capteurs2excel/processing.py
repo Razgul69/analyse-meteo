@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from .model import FAMILIES
+from .options import parse_when
 
 
 def prepare(channels, opts, log=print):
@@ -41,29 +42,123 @@ def prepare(channels, opts, log=print):
         chans = merged
 
     if opts.start.strip() or opts.end.strip():
-        t0 = pd.Timestamp(opts.start) if opts.start.strip() else None
-        t1 = pd.Timestamp(opts.end) if opts.end.strip() else None
+        t0 = parse_when(opts.start) if opts.start.strip() else None
+        t1 = parse_when(opts.end) if opts.end.strip() else None
         if t1 is not None and len(opts.end.strip()) <= 10:
             t1 = t1 + pd.Timedelta(days=1) - pd.Timedelta(seconds=1)
         chans = [replace(c, data=c.data.loc[t0:t1]) for c in chans]
         steps.append(f"Période retenue : {t0 or 'début'} → {t1 or 'fin'}.")
+    chans = _drop_empty(chans, log)
 
-    if opts.resample_min > 0:
-        rule = f"{opts.resample_min}min"
-        chans = [replace(c, data=c.data.resample(rule).mean().dropna()) for c in chans]
-        steps.append(f"Rééchantillonnage : moyenne par pas de {opts.resample_min} min.")
+    chans = [replace(c, native_step=_step(c.data)) for c in chans]
+    if opts.grid_mode == "average":
+        step = opts.avg_step
+        origin = min(c.data.index.min() for c in chans).normalize()
+        slow = [c.label for c in chans if c.native_step is not None and c.native_step > step]
+        chans = [replace(c, data=c.data.resample(step, origin=origin).mean().dropna()) for c in chans]
+        steps.append(f"Moyenne par intervalle de {opts.avg_label} : chaque ligne est la moyenne des mesures de "
+                     "l'intervalle et porte la date de début de l'intervalle ; toutes les voies ont la même trame "
+                     "horaire.")
+        if slow:
+            log(f"Pas de mesure supérieur à l'intervalle de moyenne ({opts.avg_label}), valeurs laissées telles "
+                "quelles : " + ", ".join(slow))
+    elif opts.grid_mode == "reference" and len(chans) > 1:
+        chans, lines = align_channels(chans, opts, log)
+        steps += lines
 
+    chans = _drop_empty(chans, log)
+    # après la mise sur une trame commune, pour ne pas perdre les mesures des bords de la période
+    if opts.common_range and len(chans) > 1:
+        t0 = max(c.data.index.min() for c in chans)
+        t1 = min(c.data.index.max() for c in chans)
+        if t0 > t1:
+            raise ValueError("Aucune période commune à toutes les voies (décocher l'option ou retirer une voie).")
+        chans = _drop_empty([replace(c, data=c.data.loc[t0:t1]) for c in chans], log)
+        steps.append(f"Période commune à toutes les voies : {t0:%d/%m/%Y %H:%M:%S} → {t1:%d/%m/%Y %H:%M:%S}.")
+    counts = pd.Series([c.label for c in chans]).value_counts()
+    chans = [replace(c, variable=f"{c.variable} [{c.source}]") if counts[c.label] > 1 else c for c in chans]
+    chans.sort(key=_order)
+    return chans, steps
+
+
+def _order(c):
+    order = list(FAMILIES)
+    return order.index(c.family) if c.family in order else 99, c.sensor, c.variable
+
+
+def _step(s):
+    """Pas de mesure médian, None s'il ne peut pas être calculé."""
+    step = s.index.to_series().diff().median() if len(s) > 1 else None
+    return None if step is None or pd.isna(step) else step
+
+
+def _drop_empty(chans, log):
     empty = [c.label for c in chans if c.data.empty]
     if empty:
         log("Voies vides après filtrage, ignorées : " + ", ".join(empty))
     chans = [c for c in chans if not c.data.empty]
     if not chans:
         raise ValueError("Aucune donnée après filtrage (vérifier la période).")
-    counts = pd.Series([c.label for c in chans]).value_counts()
-    chans = [replace(c, variable=f"{c.variable} [{c.source}]") if counts[c.label] > 1 else c for c in chans]
-    order = list(FAMILIES)
-    chans.sort(key=lambda c: (order.index(c.family) if c.family in order else 99, c.sensor, c.variable))
-    return chans, steps
+    return chans
+
+
+def _fmt_step(td):
+    s = int(td.total_seconds())
+    return f"{s // 3600} h {s % 3600 // 60:02d}" if s >= 3600 else (f"{s // 60} min" if s >= 60 else f"{s} s")
+
+
+def align_nearest(s, grid, tol):
+    """Reporte chaque mesure à la date de `grid` la plus proche (écart <= tol) ; une mesure ne sert qu'une fois.
+    Renvoie (série calée, écarts absolus en secondes)."""
+    pos = s.index.get_indexer(grid, method="nearest", tolerance=tol)
+    hit = np.flatnonzero(pos >= 0)
+    gap = np.abs((grid[hit] - s.index[pos[hit]]).total_seconds())
+    m = pd.DataFrame({"grid": hit, "src": pos[hit], "gap": gap})
+    m = m.sort_values("gap", kind="stable").drop_duplicates("src").sort_values("grid")
+    return pd.Series(s.to_numpy()[m["src"]], index=grid[m["grid"]]), m["gap"]
+
+
+def align_interp(s, grid, max_gap):
+    """Valeur interpolée linéairement à chaque date de `grid` encadrée par deux mesures distantes de max_gap au plus."""
+    x, g = s.index.as_unit("ns").asi8, grid.as_unit("ns").asi8
+    nxt = np.searchsorted(x, g, side="left")
+    after, before = np.clip(nxt, 0, len(x) - 1), np.clip(nxt - 1, 0, len(x) - 1)
+    ok = (x[after] == g) | ((nxt > 0) & (nxt < len(x)) & (x[after] - x[before] <= max_gap.as_unit("ns").value))
+    return pd.Series(np.interp(g[ok], x, s.to_numpy()), index=grid[ok])
+
+
+def align_channels(chans, opts, log=print):
+    """Cale toutes les voies sur les dates de la voie de référence ; renvoie (voies, lignes pour le README)."""
+    ref = next((c for c in chans if c.label == opts.align_ref), None)
+    if ref is None:
+        ref = min(chans, key=_order)
+        if opts.align_ref.strip():
+            log(f"Voie de référence « {opts.align_ref} » absente : trame de {ref.label} utilisée.")
+    grid = ref.data.index
+    interp = opts.align_method == "interp"
+    out, notes = [], {}
+    for c in chans:
+        if c.data.index.equals(grid):
+            out.append(c)
+            continue
+        native = [x for x in (ref.native_step, c.native_step) if x is not None]
+        if interp:
+            s = align_interp(c.data, grid, 2 * c.native_step if c.native_step is not None else pd.Timedelta(0))
+            note = f"{len(grid) - len(s)} date(s) de la trame sans valeur"
+        else:
+            s, gap = align_nearest(c.data, grid, max(native) / 2 if native else pd.Timedelta(0))
+            note = (f"écart médian {gap.median():.0f} s, maximal {gap.max():.0f} s ; " if len(gap) else "") + \
+                   f"{len(c.data) - len(s)} mesure(s) non reportée(s), {len(grid) - len(s)} date(s) de la trame " \
+                   "sans valeur"
+        out.append(replace(c, data=s))
+        notes.setdefault(note, []).append(c.label)
+    how = "interpolation linéaire entre les deux mesures qui encadrent chaque date" if interp else \
+        "mesure la plus proche, valeur inchangée"
+    step = f", pas {_fmt_step(ref.native_step)}" if ref.native_step is not None else ""
+    lines = [f"Calage sur la trame horaire de « {ref.label} » ({len(grid)} dates{step}) – {how}."]
+    lines += [f"   {', '.join(labels)} : {note}." for note, labels in notes.items()]
+    log(f"Trame de référence : {ref.label} ; {sum(len(v) for v in notes.values())} voie(s) calée(s).")
+    return out, lines
 
 
 def tod_seconds(index: pd.DatetimeIndex):

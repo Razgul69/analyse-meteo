@@ -98,13 +98,23 @@ def _dictionary(ctx):
         rows.append((tab, table, col, header, desc, src, step, unit))
 
     if opts.include_data_sheet:
-        add("DATA", "Mesures", "Horodatage", "Date et heure de la mesure.", col="A", unit="jj/mm/aaaa hh:mm:ss")
+        if opts.grid_mode == "average":
+            stamp = f"Début de l'intervalle de moyenne ({opts.avg_label})."
+            origin = f"Moyenne des mesures du fichier source sur chaque intervalle de {opts.avg_label}."
+        elif opts.grid_mode == "reference":
+            stamp = "Date et heure de la trame de référence (voir Traitements appliqués)."
+            origin = ("Valeur du fichier source ; pour les voies calées, " +
+                      ("interpolée" if opts.align_method == "interp" else "reportée sans modification") +
+                      " à la date de la trame de référence.")
+        else:
+            stamp, origin = "Date et heure de la mesure.", "Valeur brute du fichier source."
+        add("DATA", "Mesures", "Horodatage", stamp, col="A", unit="jj/mm/aaaa hh:mm:ss")
         add("DATA", "Mesures", "Date", "Jour de la mesure (pour filtrer ou regrouper par jour).", col="B", unit="date")
         add("DATA", "Mesures", "Heure", "Heure de la mesure.", col="C", unit="hh:mm:ss")
         for i, c in enumerate(chans):
-            step = c.data.index.to_series().diff().median()
+            step = c.native_step if c.native_step is not None else c.data.index.to_series().diff().median()
             add("DATA", "Mesures", c.column,
-                f"{FAMILIES.get(c.family, c.family)} – {c.variable} – capteur {c.sensor}. Valeur brute du fichier source.",
+                f"{FAMILIES.get(c.family, c.family)} – {c.variable} – capteur {c.sensor}. {origin}",
                 f"{c.source} ({c.fmt})" + (f", n° série {c.serial}" if c.serial else ""), _letter(3 + i),
                 _fmt_td(step), c.unit)
 
@@ -186,23 +196,42 @@ def _dictionary(ctx):
 
 
 def _readme(ws, f, ctx):
+    opts = ctx["opts"]
     for c, w in enumerate((12, 30, 6, 32, 70, 48, 10, 18)):
         ws.set_column(c, c, w)
     ws.write(0, 0, f"{APP_NAME} v{__version__} – README : description des colonnes", f.title)
-    ws.write(1, 0, f"Généré le {datetime.now():%d/%m/%Y %H:%M}. Les valeurs de mesure ne sont pas modifiées par "
-                   "l'application.", f.note)
+    if opts.grid_mode == "average":
+        values, data_tab = f"Les mesures sont moyennées par intervalle de {opts.avg_label}.", "mesures moyennées"
+    elif opts.grid_mode == "reference" and opts.align_method == "interp":
+        values, data_tab = "Les voies calées sur la trame de référence sont interpolées.", "mesures calées"
+    elif opts.grid_mode == "reference":
+        values = "Les valeurs de mesure ne sont pas modifiées ; les voies calées prennent la date de la trame de " \
+                 "référence."
+        data_tab = "mesures calées"
+    else:
+        values, data_tab = "Les valeurs de mesure ne sont pas modifiées par l'application.", "mesures brutes"
+    ws.write(1, 0, f"Généré le {datetime.now():%d/%m/%Y %H:%M}. {values}", f.note)
     r = 3
     tabs = [("README", "ce descriptif"), ("RECAP", "tableaux de synthèse"), ("Graph", "graphiques PNG")]
     if ctx["excel_charts"]:
         tabs += [("Graph_Excel", "graphiques Excel modifiables"), (DATA_SHEET, "points de ces graphiques")]
-    if ctx["opts"].include_data_sheet:
-        tabs.append(("DATA", "mesures brutes"))
+    if opts.include_data_sheet:
+        tabs.append(("DATA", data_tab))
     ws.write(r, 0, "Onglets : " + " | ".join(f"{a} = {b}" for a, b in tabs))
-    ws.write(r + 2, 0, "Dictionnaire des colonnes", f.h1)
+    r += 2
+    if ctx["steps"]:
+        ws.write(r, 0, "Traitements appliqués", f.h1)
+        for step in ctx["steps"]:
+            r += 1
+            ws.write(r, 0, step)
+        r += 2
+    ws.write(r, 0, "Dictionnaire des colonnes", f.h1)
     rows = _dictionary(ctx)
-    _table(ws, f, r + 3, ["Onglet", "Tableau", "Col.", "En-tête", "Description", "Capteur / source / calcul",
+    _table(ws, f, r + 1, ["Onglet", "Tableau", "Col.", "En-tête", "Description", "Capteur / source / calcul",
                           "Pas natif", "Unité"], rows, [f.bold, f.wrap, f.cell, f.wrap, f.wrap, f.wrap, f.cell, f.wrap])
-    ws.freeze_panes(r + 4, 0)
+    # volets figés seulement si l'en-tête du dictionnaire reste en haut de l'écran
+    if r < 12:
+        ws.freeze_panes(r + 2, 0)
 
 
 # ---------------------------------------------------------------- RECAP

@@ -28,6 +28,7 @@ class Channel:
     data: pd.Series  # index : horodatage local naïf, valeurs float, trié et unique
     include: bool = True
     serial: str = ""
+    native_step: object = None  # pas de mesure du fichier source, avant moyenne ou calage
 
     @property
     def label(self) -> str:

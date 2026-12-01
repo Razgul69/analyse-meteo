@@ -11,7 +11,7 @@ import pandas as pd
 
 from . import APP_NAME, __version__
 from .model import FAMILIES
-from .options import LABELS, Options, load_options, save_options
+from .options import ALIGN_METHODS, AVG_UNITS, LABELS, Options, load_options, save_options
 from .pipeline import run
 from .periods import detect_periods
 from .processing import prepare
@@ -72,7 +72,8 @@ class App:
         self.log_txt.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.root.after(100, self._poll)
-        self.log("Ajouter des fichiers (EasyLog, trames CO2, Campbell TOA5, Yocto, CSV avec colonne date).")
+        self.log("Ajouter des fichiers (EasyLog, trames CO2, Campbell TOA5, Yocto, CSV ou classeur Excel avec "
+                 "colonne date).")
 
     # ------------------------------------------------------------ widgets génériques
     def _var(self, name):
@@ -249,19 +250,44 @@ class App:
     def _tab_recap(self, nb):
         f = ttk.Frame(nb, padding=8)
         nb.add(f, text="3. Traitement & Recap")
-        g1 = ttk.LabelFrame(f, text="Traitement des données", padding=6)
+        g1 = ttk.LabelFrame(f, text="Période et traitement des données", padding=6)
         g1.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
         self._field(g1, "start", 0, width=18)
-        ttk.Label(g1, text="AAAA-MM-JJ [HH:MM], vide = début", foreground="#595959").grid(row=0, column=2, sticky="w")
+        ttk.Label(g1, text="JJ/MM/AAAA [HH:MM], vide = début", foreground="#595959").grid(row=0, column=2, sticky="w")
         self._field(g1, "end", 1, width=18)
         ttk.Label(g1, text="vide = fin", foreground="#595959").grid(row=1, column=2, sticky="w")
-        self._field(g1, "resample_min", 2)
-        self._field(g1, "trim_first", 3)
-        self._field(g1, "trim_last", 4)
-        self._field(g1, "merge_same", 5)
+        self.lbl_range = ttk.Label(g1, text="", foreground="#595959")
+        self.lbl_range.grid(row=2, column=0, columnspan=3, sticky="w", padx=4)
+        self._field(g1, "common_range", 3)
+        self._field(g1, "trim_first", 4)
+        self._field(g1, "trim_last", 5)
+        self._field(g1, "merge_same", 6)
+
+        g4 = ttk.LabelFrame(f, text="Trame horaire (dates communes à toutes les voies)", padding=6)
+        g4.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
+        mode = self._var("grid_mode")
+        ttk.Radiobutton(g4, text="Garder la trame de chaque capteur", variable=mode, value="none").grid(
+            row=0, column=0, columnspan=4, sticky="w", padx=4, pady=2)
+        ttk.Radiobutton(g4, text="Moyenne par intervalle de", variable=mode, value="average").grid(
+            row=1, column=0, sticky="w", padx=4, pady=2)
+        self.vars["avg_value"] = tk.StringVar(value=f"{self.opts.avg_value:g}")
+        ttk.Entry(g4, textvariable=self.vars["avg_value"], width=7).grid(row=1, column=1, sticky="w", padx=4)
+        ttk.Combobox(g4, textvariable=self._var("avg_unit"), values=list(AVG_UNITS), width=5,
+                     state="readonly").grid(row=1, column=2, sticky="w")
+        ttk.Label(g4, text="daté du début de l'intervalle", foreground="#595959").grid(
+            row=1, column=3, sticky="w", padx=4)
+        ttk.Radiobutton(g4, text="Caler les voies sur la trame de", variable=mode, value="reference").grid(
+            row=2, column=0, sticky="w", padx=4, pady=2)
+        self.cb_ref = ttk.Combobox(g4, textvariable=self._var("align_ref"), width=18)
+        self.cb_ref.grid(row=2, column=1, columnspan=2, sticky="w", padx=4)
+        ttk.Label(g4, text="vide = première voie", foreground="#595959").grid(row=2, column=3, sticky="w", padx=4)
+        ttk.Label(g4, text=LABELS["align_method"]).grid(row=3, column=0, sticky="e", padx=4, pady=2)
+        self.align_method = tk.StringVar(value=ALIGN_METHODS.get(self.opts.align_method, ALIGN_METHODS["nearest"]))
+        ttk.Combobox(g4, textvariable=self.align_method, values=list(ALIGN_METHODS.values()), width=38,
+                     state="readonly").grid(row=3, column=1, columnspan=3, sticky="w", padx=4)
 
         g2 = ttk.LabelFrame(f, text="Recap", padding=6)
-        g2.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
+        g2.grid(row=2, column=0, sticky="nsew", padx=4, pady=4)
         self._field(g2, "recap_daily", 0)
         self._field(g2, "recap_daynight", 1)
         self._field(g2, "day_start", 2)
@@ -270,7 +296,7 @@ class App:
             self._field(g2, n, i)
 
         g3 = ttk.LabelFrame(f, text="Analyse sur plage horaire", padding=6)
-        g3.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=4, pady=4)
+        g3.grid(row=0, column=1, rowspan=3, sticky="nsew", padx=4, pady=4)
         self._field(g3, "window_enabled", 0)
         self._field(g3, "window_start", 1)
         self._field(g3, "window_end", 2)
@@ -517,6 +543,15 @@ class App:
             labels = [c.label for s in self.sources for c in s.channels if c.include]
             self.cb_detect["values"] = labels
             self.cb_period["values"] = labels
+            self.cb_ref["values"] = list(dict.fromkeys(labels))
+            data = [c.data for s in self.sources for c in s.channels if c.include and len(c.data)]
+            text = ""
+            if data:
+                first, last = min(d.index.min() for d in data), max(d.index.max() for d in data)
+                c0, c1 = max(d.index.min() for d in data), min(d.index.max() for d in data)
+                text = f"Mesures : {_fmt_dt(first)} → {_fmt_dt(last)}\n" + (
+                    f"Période commune : {_fmt_dt(c0)} → {_fmt_dt(c1)}" if c0 <= c1 else "Aucune période commune")
+            self.lbl_range.configure(text=text)
 
     # ------------------------------------------------------------ génération
     def collect_options(self) -> Options:
@@ -540,6 +575,7 @@ class App:
             else:
                 kw[name] = str(raw).strip()
         kw["window_families"] = [k for k, v in self.win_fam.items() if v.get()]
+        kw["align_method"] = next((k for k, v in ALIGN_METHODS.items() if v == self.align_method.get()), "nearest")
         kw["periods_manual"] = self._periods_from_tree()
         scales = {}
         for k, (on, lo, hi) in self.scale_vars.items():

@@ -9,6 +9,21 @@ import pandas as pd
 from . import APP_NAME
 from .model import FAMILIES
 
+AVG_UNITS = {"min": "min", "h": "h", "j": "D"}  # unité affichée -> unité pandas
+ALIGN_METHODS = {"nearest": "mesure la plus proche (valeurs inchangées)",
+                 "interp": "interpolation linéaire entre deux mesures"}
+_FR_DATE = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?:[ T]+(\d{1,2})[:h](\d{2})(?::(\d{2}))?)?")
+
+
+def parse_when(text: str) -> pd.Timestamp:
+    """'07/09/2026 18:00' (jour en premier) ou '2026-09-07 18:00' ; ValueError si la date est illisible."""
+    text = text.strip()
+    m = _FR_DATE.fullmatch(text)
+    if m:
+        d, mo, y, h, mi, s = (int(x or 0) for x in m.groups())
+        return pd.Timestamp(year=y, month=mo, day=d, hour=h, minute=mi, second=s)
+    return pd.Timestamp(text)
+
 
 @dataclass
 class Options:
@@ -22,7 +37,12 @@ class Options:
     merge_same: bool = True
     start: str = ""
     end: str = ""
-    resample_min: int = 0
+    common_range: bool = False
+    grid_mode: str = "none"  # none | average | reference
+    avg_value: float = 30.0
+    avg_unit: str = "min"
+    align_ref: str = ""
+    align_method: str = "nearest"
     trim_first: int = 0
     trim_last: int = 0
     # recap
@@ -84,9 +104,16 @@ class Options:
             v = getattr(self, name).strip()
             if v:
                 try:
-                    pd.Timestamp(v)
+                    parse_when(v)
                 except ValueError:
-                    err.append(f"{LABELS[name]} : date invalide (AAAA-MM-JJ [HH:MM]).")
+                    err.append(f"{LABELS[name]} : date invalide (JJ/MM/AAAA [HH:MM] ou AAAA-MM-JJ [HH:MM]).")
+        if self.grid_mode not in ("none", "average", "reference"):
+            err.append("Trame horaire : choix inconnu.")
+        if self.grid_mode == "average" and (self.avg_unit not in AVG_UNITS or not self.avg_value > 0
+                                             or self.avg_step < pd.Timedelta(seconds=1)):
+            err.append("Intervalle de moyenne : durée positive attendue (au moins 1 seconde), en min, h ou j.")
+        if self.align_method not in ALIGN_METHODS:
+            err.append("Méthode de calage : choix inconnu.")
         if not 0 < self.loess_span <= 1:
             err.append("Span LOESS : valeur entre 0 et 1.")
         if not 0 < self.window_sensitivity <= 1:
@@ -106,7 +133,7 @@ class Options:
                 err.append(f"Période {i} : dates invalides (AAAA-MM-JJ).")
         if not 0 <= self.raw_alpha <= 1:
             err.append("Transparence mesures brutes : valeur entre 0 et 1.")
-        for name in ("resample_min", "trim_first", "trim_last", "window_weeks", "loess_iter", "co2_tick", "excel_max_points"):
+        for name in ("trim_first", "trim_last", "window_weeks", "loess_iter", "co2_tick", "excel_max_points"):
             if getattr(self, name) < 0:
                 err.append(f"{LABELS[name]} : valeur positive attendue.")
         for fam, lim in self.manual_scales.items():
@@ -120,6 +147,14 @@ class Options:
         name = self.output_name if self.output_name.lower().endswith(".xlsx") else self.output_name + ".xlsx"
         return Path(self.output_dir) / name
 
+    @property
+    def avg_step(self) -> pd.Timedelta:
+        return pd.Timedelta(self.avg_value, unit=AVG_UNITS[self.avg_unit])
+
+    @property
+    def avg_label(self) -> str:
+        return f"{self.avg_value:g} {self.avg_unit}"
+
 
 LABELS = {
     "output_dir": "Dossier de destination",
@@ -130,7 +165,12 @@ LABELS = {
     "merge_same": "Fusionner les voies identiques de fichiers différents",
     "start": "Début de période",
     "end": "Fin de période",
-    "resample_min": "Rééchantillonnage (min, 0 = aucun)",
+    "common_range": "Limiter à la période commune à toutes les voies",
+    "grid_mode": "Trame horaire",
+    "avg_value": "Intervalle de moyenne",
+    "avg_unit": "Unité de l'intervalle de moyenne",
+    "align_ref": "Voie de référence de la trame",
+    "align_method": "Méthode de calage",
     "trim_first": "Points supprimés en début de voie",
     "trim_last": "Points supprimés en fin de voie",
     "recap_daily": "Tableau journalier",
@@ -191,8 +231,11 @@ def load_options() -> Options:
         return Options()
     known = {f.name for f in fields(Options)}
     try:
+        # réglage « Rééchantillonnage (min) » des versions <= 1.2
+        if data.get("resample_min") and "grid_mode" not in data:
+            data.update(grid_mode="average", avg_value=float(data["resample_min"]), avg_unit="min")
         return Options(**{k: v for k, v in data.items() if k in known})
-    except TypeError:
+    except (TypeError, ValueError, AttributeError):
         return Options()
 
 
