@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 import pandas as pd
 
 from . import APP_NAME, __version__
+from .consignes import Setpoint
 from .model import FAMILIES
 from .options import ALIGN_METHODS, AVG_UNITS, LABELS, Options, load_options, save_options
 from .pipeline import run
@@ -247,9 +248,32 @@ class App:
             ed.bind("<<ComboboxSelected>>", commit)
 
     # ------------------------------------------------------------ onglet recap
+    def _scrollable_tab(self, nb, text):
+        """Onglet dont le contenu défile verticalement quand la fenêtre est trop petite."""
+        outer = ttk.Frame(nb)
+        nb.add(outer, text=text)
+        canvas = tk.Canvas(outer, highlightthickness=0, background=ttk.Style().lookup("TFrame", "background"))
+        sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        f = ttk.Frame(canvas, padding=8)
+        canvas.create_window((0, 0), window=f, anchor="nw")
+        f.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+
+        def wheel(ev):
+            w = self.root.winfo_containing(ev.x_root, ev.y_root)
+            # les listes ont leur propre défilement
+            if w is None or not str(w).startswith(str(canvas)) or w.winfo_class() in ("Treeview", "TCombobox"):
+                return
+            if canvas.yview() != (0.0, 1.0):
+                canvas.yview_scroll(-1 if ev.delta > 0 else 1, "units")
+
+        self.root.bind_all("<MouseWheel>", wheel, add="+")
+        return f
+
     def _tab_recap(self, nb):
-        f = ttk.Frame(nb, padding=8)
-        nb.add(f, text="3. Traitement & Recap")
+        f = self._scrollable_tab(nb, "3. Traitement & Recap")
         g1 = ttk.LabelFrame(f, text="Période et traitement des données", padding=6)
         g1.grid(row=0, column=0, sticky="nsew", padx=4, pady=4)
         self._field(g1, "start", 0, width=18)
@@ -329,6 +353,203 @@ class App:
         self.tv_win.grid(row=r0 + 6, column=0, columnspan=3, sticky="we", padx=4)
         self.tv_win.bind("<Double-1>", self._apply_window)
         self.detected = []
+
+        g5 = ttk.LabelFrame(f, text="Traitements et consignes de l'expérimentation (jour, nuit, pic journalier, "
+                                    "transitions)", padding=6)
+        g5.grid(row=3, column=0, columnspan=2, sticky="nsew", padx=4, pady=4)
+        bar = ttk.Frame(g5)
+        bar.pack(fill="x")
+        ttk.Checkbutton(bar, text=LABELS["setpoints_enabled"], variable=self._var("setpoints_enabled")).pack(
+            side="left", padx=4)
+        for text, cmd in (("Ajouter…", self.add_setpoint), ("Modifier…", self.edit_setpoint),
+                          ("Dupliquer", self.copy_setpoint), ("Supprimer", self.remove_setpoint)):
+            ttk.Button(bar, text=text, command=cmd).pack(side="left", padx=2)
+        ttk.Label(g5, text="Double-clic sur un capteur pour indiquer son traitement (ex. TSL, NCT), puis ajouter les "
+                           "consignes de chaque traitement.", foreground="#595959").pack(anchor="w", padx=4, pady=(4, 0))
+        body = ttk.Frame(g5)
+        body.pack(fill="x", pady=(4, 0))
+        self.tv_tr = ttk.Treeview(body, columns=("capteur", "traitement"), show="headings", height=5,
+                                  selectmode="browse")
+        for c, h, w in (("capteur", "Capteur", 110), ("traitement", "Traitement", 110)):
+            self.tv_tr.heading(c, text=h, anchor="w")
+            self.tv_tr.column(c, width=w, stretch=False)
+        self.tv_tr.pack(side="left", fill="y")
+        self.tv_tr.bind("<Double-1>", self._edit_treatment)
+        self.tv_sp = ttk.Treeview(body, columns=("traitement", "voie", "consigne"), show="headings", height=5,
+                                  selectmode="browse")
+        for c, h, w in (("traitement", "Traitement", 90), ("voie", "Voie ou famille", 130), ("consigne", "Consigne", 700)):
+            self.tv_sp.heading(c, text=h, anchor="w")
+            self.tv_sp.column(c, width=w, stretch=c == "consigne")
+        self.tv_sp.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self.tv_sp.bind("<Double-1>", lambda _: self.edit_setpoint())
+        self.treatments = {str(k): str(v) for k, v in self.opts.treatments.items() if str(v).strip()}
+        self.setpoints = []
+        for d in self.opts.setpoints:
+            try:
+                self.setpoints.append(Setpoint.from_dict(d))
+            except (TypeError, ValueError):
+                pass
+        self._refresh_setpoints()
+
+    # ------------------------------------------------------------ traitements et consignes
+    def _channels(self):
+        return [c for s in self.sources for c in s.channels if c.include]
+
+    def _refresh_treatments(self):
+        self.tv_tr.delete(*self.tv_tr.get_children())
+        sensors = list(dict.fromkeys([c.sensor for c in self._channels()] + list(self.treatments)))
+        for sensor in sensors:
+            self.tv_tr.insert("", "end", iid=sensor, values=(sensor, self.treatments.get(sensor, "")))
+
+    def _edit_treatment(self, ev):
+        iid = self.tv_tr.identify_row(ev.y)
+        if not iid:
+            return
+        x, y, w, h = self.tv_tr.bbox(iid, "#2")
+        names = sorted(set(self.treatments.values()) | {sp.treatment for sp in self.setpoints if sp.treatment})
+        ed = ttk.Combobox(self.tv_tr, values=names)
+        ed.set(self.treatments.get(iid, ""))
+        ed.place(x=x, y=y, width=w, height=h)
+        ed.focus_set()
+
+        def commit(_=None):
+            if ed.winfo_exists():
+                name = ed.get()
+                ed.destroy()
+                self._set_treatment(iid, name)
+
+        ed.bind("<Return>", commit)
+        ed.bind("<FocusOut>", commit)
+        ed.bind("<<ComboboxSelected>>", commit)
+        ed.bind("<Escape>", lambda _: ed.destroy())
+
+    def _set_treatment(self, sensor, name):
+        if name.strip():
+            self.treatments[sensor] = name.strip()
+        else:
+            self.treatments.pop(sensor, None)
+        self._refresh_setpoints(self._selected_setpoint())
+
+    def _refresh_setpoints(self, select=None):
+        self._refresh_treatments()
+        self.tv_sp.delete(*self.tv_sp.get_children())
+        chans = self._channels()
+        for i, sp in enumerate(self.setpoints):
+            unit = next((c.unit for c in chans if sp.matches(c, self.treatments.get(c.sensor, ""))), "")
+            self.tv_sp.insert("", "end", iid=str(i), values=(sp.treatment, sp.target, sp.summary(unit)))
+        if select is not None and self.tv_sp.exists(str(select)):
+            self.tv_sp.selection_set(str(select))
+
+    def _selected_setpoint(self):
+        sel = self.tv_sp.selection()
+        return int(sel[0]) if sel else None
+
+    def add_setpoint(self):
+        chans = self._channels()
+        names = list(dict.fromkeys(self.treatments.values()))
+        families = list(dict.fromkeys(FAMILIES.get(c.family, c.family) for c in chans))
+        base = Setpoint(target=families[0] if families else "", treatment=names[0] if names else "",
+                        day_start=self.vars["day_start"].get().strip(), day_end=self.vars["day_end"].get().strip())
+        self._setpoint_dialog(base, None)
+
+    def edit_setpoint(self):
+        i = self._selected_setpoint()
+        if i is not None:
+            self._setpoint_dialog(self.setpoints[i], i)
+
+    def copy_setpoint(self):
+        i = self._selected_setpoint()
+        if i is not None:
+            self.setpoints.insert(i + 1, Setpoint.from_dict(self.setpoints[i].to_dict()))
+            self._refresh_setpoints(i + 1)
+
+    def remove_setpoint(self):
+        i = self._selected_setpoint()
+        if i is not None:
+            del self.setpoints[i]
+            self._refresh_setpoints()
+
+    def _setpoint_dialog(self, sp, index):
+        top = tk.Toplevel(self.root)
+        top.title("Consigne de l'expérimentation")
+        top.transient(self.root)
+        top.resizable(False, False)
+        frm = ttk.Frame(top, padding=10)
+        frm.pack(fill="both", expand=True)
+        chans = self._channels()
+        families = list(dict.fromkeys(FAMILIES.get(c.family, c.family) for c in chans))
+        targets = families + [c.label for c in chans]
+        names = sorted(set(self.treatments.values()) | {s.treatment for s in self.setpoints if s.treatment})
+        v = {"target": tk.StringVar(value=sp.target), "peak_on": tk.BooleanVar(value=sp.peak_on),
+             "treatment": tk.StringVar(value=sp.treatment)}
+        ttk.Label(frm, text="Traitement").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Combobox(frm, textvariable=v["treatment"], values=names, width=26).grid(row=0, column=1, sticky="w", padx=6)
+        ttk.Label(frm, text="vide = tous les capteurs", foreground="#595959").grid(row=0, column=2, sticky="w")
+        ttk.Label(frm, text="Famille (ou une seule voie)").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Combobox(frm, textvariable=v["target"], values=targets, width=26).grid(row=1, column=1, sticky="w", padx=6)
+        ttk.Label(frm, text="famille : toutes les voies du traitement", foreground="#595959").grid(
+            row=1, column=2, sticky="w")
+        rows = [("day", "Consigne de jour", "même unité que la voie"), ("night", "Consigne de nuit", ""),
+                ("day_start", "Début du jour", "HH:MM"), ("day_end", "Fin du jour", "HH:MM"),
+                ("dawn_hours", "Transition nuit → jour (h)", "commence au début du jour, 0 = immédiate"),
+                ("dusk_hours", "Transition jour → nuit (h)", "se termine à la fin du jour"), "peak_on",
+                ("peak", "Consigne du pic", ""), ("peak_start", "Début du palier de pic", "HH:MM"),
+                ("peak_hours", "Durée du palier de pic (h)", ""),
+                ("rise_hours", "Transition de montée (h)", "se termine au début du palier"),
+                ("fall_hours", "Transition de descente (h)", "commence à la fin du palier"), "",
+                ("start", "Valable à partir du", "JJ/MM/AAAA, vide = début des mesures"),
+                ("end", "Valable jusqu'au", "JJ/MM/AAAA, vide = fin des mesures")]
+        fields_ = [x for x in rows if not isinstance(x, str)]
+        r = 2
+        for row in rows:
+            if isinstance(row, str):
+                ttk.Separator(frm, orient="horizontal").grid(row=r, column=0, columnspan=3, sticky="we", pady=6)
+                if row:
+                    ttk.Checkbutton(frm, text="Pic journalier", variable=v[row]).grid(
+                        row=r + 1, column=0, columnspan=3, sticky="w")
+                r += 2
+                continue
+            name, label, hint = row
+            val = getattr(sp, name)
+            v[name] = tk.StringVar(value=f"{val:g}" if isinstance(val, float) else str(val))
+            ttk.Label(frm, text=label).grid(row=r, column=0, sticky="w", pady=2)
+            ttk.Entry(frm, textvariable=v[name], width=12).grid(row=r, column=1, sticky="w", padx=6)
+            ttk.Label(frm, text=hint, foreground="#595959").grid(row=r, column=2, sticky="w")
+            r += 1
+
+        def ok(_=None):
+            kw, bad = {"target": v["target"].get().strip(), "peak_on": bool(v["peak_on"].get()),
+                       "treatment": v["treatment"].get().strip()}, []
+            for name, label, _hint in fields_:
+                raw = v[name].get().strip()
+                if isinstance(getattr(sp, name), float):
+                    try:
+                        kw[name] = float(raw.replace(",", "."))
+                    except ValueError:
+                        bad.append(f"{label} : nombre attendu")
+                else:
+                    kw[name] = raw
+            new = Setpoint(**kw) if not bad else None
+            bad = bad or new.errors()
+            if bad:
+                messagebox.showerror(APP_NAME, "\n".join(bad), parent=top)
+                return
+            if index is None:
+                self.setpoints.append(new)
+            else:
+                self.setpoints[index] = new
+            self.vars["setpoints_enabled"].set(True)
+            self._refresh_setpoints(len(self.setpoints) - 1 if index is None else index)
+            top.destroy()
+
+        btn = ttk.Frame(frm)
+        btn.grid(row=r, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        ttk.Button(btn, text="Annuler", command=top.destroy).pack(side="right", padx=4)
+        ttk.Button(btn, text="OK", command=ok).pack(side="right")
+        top.bind("<Return>", ok)
+        top.bind("<Escape>", lambda _: top.destroy())
+        top.grab_set()
+        return top, ok, v
 
     def detect_now(self):
         if not self.sources:
@@ -544,6 +765,7 @@ class App:
             self.cb_detect["values"] = labels
             self.cb_period["values"] = labels
             self.cb_ref["values"] = list(dict.fromkeys(labels))
+            self._refresh_setpoints(self._selected_setpoint())
             data = [c.data for s in self.sources for c in s.channels if c.include and len(c.data)]
             text = ""
             if data:
@@ -577,6 +799,8 @@ class App:
         kw["window_families"] = [k for k, v in self.win_fam.items() if v.get()]
         kw["align_method"] = next((k for k, v in ALIGN_METHODS.items() if v == self.align_method.get()), "nearest")
         kw["periods_manual"] = self._periods_from_tree()
+        kw["setpoints"] = [sp.to_dict() for sp in self.setpoints]
+        kw["treatments"] = dict(self.treatments)
         scales = {}
         for k, (on, lo, hi) in self.scale_vars.items():
             if on.get():

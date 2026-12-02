@@ -31,7 +31,7 @@ def add_excel_charts(wb, ws, f, ctx):
                    f"données dans l'onglet {DATA_SHEET}"
                    + (f" ; LOESS span={opts.loess_span}" if opts.loess else ""), f.title)
     cols = []
-    for i, (title, series, ylabel, fam, sparse) in enumerate(build_jobs(ctx["chans"], opts)):
+    for i, (title, series, ylabel, fam, sparse, setpoints) in enumerate(build_jobs(ctx["chans"], opts)):
         ch = wb.add_chart({"type": "scatter", "subtype": "straight"})
         hidden, n_added, xs_all = [], 0, []
 
@@ -65,13 +65,19 @@ def add_excel_charts(wb, ws, f, ctx):
                     add(label, _serial(pts.index), pts.to_numpy(), style, in_legend=not smooth)
                 else:
                     pts = break_gaps(pts)
+                    # avec une consigne, la mesure reste lisible sous la courbe lissée et figure dans la légende
                     style = {"line": {"color": color, "width": 0.75 if smooth else 1.25,
-                                      **({"transparency": 70} if smooth else {})}, "marker": {"type": "none"}}
-                    add(label, _serial(pts.index), pts.to_numpy(), style, in_legend=not smooth)
+                                      **({"transparency": 40 if setpoints else 70} if smooth else {})},
+                             "marker": {"type": "none"}}
+                    add(label, _serial(pts.index), pts.to_numpy(), style, in_legend=not smooth or bool(setpoints))
             if smooth:
                 xs, ys = loess_curve(fit, opts, sparse)
                 add(f"{label} (LOESS)", xs + _EPOCH_OFFSET, ys,
                     {"line": {"color": color, "width": opts.line_width}, "marker": {"type": "none"}})
+        if xs_all:
+            for label, color, sp in setpoints:
+                add(label, _serial(sp.index), sp.to_numpy(),
+                    {"line": {"color": color, "width": 1.0, "dash_type": "dash"}, "marker": {"type": "none"}})
         if not xs_all:
             continue
 

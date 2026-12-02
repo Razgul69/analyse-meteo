@@ -16,7 +16,7 @@ Pour un tableau quelconque, la ligne d'intitulés et les unités sont recherché
 | Onglet | Contenu |
 |---|---|
 | README | traitements appliqués et dictionnaire des colonnes de chaque onglet (origine, unité, pas, formule) |
-| RECAP | statistiques globales, tableaux journaliers (moyenne / min / max), jour/nuit, analyse d'une plage horaire, plages détectées, tableau par périodes |
+| RECAP | statistiques globales, écarts aux consignes, tableaux journaliers (moyenne / min / max), jour/nuit, analyse d'une plage horaire, plages détectées, tableau par périodes |
 | Graph | graphiques PNG (mesures brutes + lissage LOESS, échelles communes par famille) |
 | Graph_Excel / GRAPH_DATA | mêmes graphiques en objets Excel natifs modifiables, et leurs données |
 | DATA | mesures des fichiers sources, sans correction de valeur (moyennées ou calées si une trame horaire commune est demandée) |
@@ -27,6 +27,7 @@ Pour un tableau quelconque, la ligne d'intitulés et les unités sont recherché
 - **Trame horaire commune** quand les capteurs n'enregistrent pas aux mêmes instants :
   - *moyenne par intervalle* (minutes, heures ou jours) : chaque ligne est la moyenne des mesures de l'intervalle, datée du début de l'intervalle ;
   - *calage sur la trame d'une voie de référence* : chaque mesure des autres voies est reportée à la date la plus proche de la référence (valeur inchangée, écart d'un demi-pas au plus), ou interpolée linéairement.
+- **Traitements et consignes de l'expérimentation** : chaque capteur est rattaché à un traitement (ex. `SN3` = TSL, `SN4` = NCT) et chaque traitement a ses consignes par famille de mesure (température, humidité…) : valeur de jour, valeur de nuit, transitions nuit → jour et jour → nuit, pic journalier (palier de durée choisie, transitions de montée et de descente), dates de validité facultatives. Une consigne peut aussi viser une seule voie, ou tous les capteurs (traitement vide). La consigne est tracée en pointillés sur les graphiques, ajoutée en colonne dans DATA, et RECAP donne l'écart mesure − consigne par traitement et par phase (nuit, jour, montée, pic, descente, transitions).
 - LOESS (span, itérations), mesures brutes, échelles communes ou fixes, graphiques par famille ou par voie.
 - Plage horaire manuelle ou **détection automatique** (profil journalier médian découpé en paliers ; la plage la plus contrastée est retenue).
 - **Périodes** sur toute la plage de mesure : détection automatique des phases de plusieurs jours (toutes les voies ou une voie), puis tableau modifiable (noms, dates de début et de fin).

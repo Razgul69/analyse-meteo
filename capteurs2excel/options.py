@@ -45,6 +45,10 @@ class Options:
     align_method: str = "nearest"
     trim_first: int = 0
     trim_last: int = 0
+    # consignes de l'expérimentation : liste de dictionnaires (voir consignes.Setpoint)
+    setpoints_enabled: bool = False
+    setpoints: list = field(default_factory=list)
+    treatments: dict = field(default_factory=dict)  # capteur -> traitement (« SN3 » -> « TSL »)
     # recap
     recap_daily: bool = True
     recap_daynight: bool = False
@@ -114,6 +118,14 @@ class Options:
             err.append("Intervalle de moyenne : durée positive attendue (au moins 1 seconde), en min, h ou j.")
         if self.align_method not in ALIGN_METHODS:
             err.append("Méthode de calage : choix inconnu.")
+        if self.setpoints_enabled:
+            from .consignes import Setpoint
+            for i, d in enumerate(self.setpoints, 1):
+                try:
+                    bad = Setpoint.from_dict(d).errors()
+                except (TypeError, ValueError):
+                    bad = ["ligne illisible"]
+                err += [f"Consigne {i} : {e}." for e in bad]
         if not 0 < self.loess_span <= 1:
             err.append("Span LOESS : valeur entre 0 et 1.")
         if not 0 < self.window_sensitivity <= 1:
@@ -171,6 +183,9 @@ LABELS = {
     "avg_unit": "Unité de l'intervalle de moyenne",
     "align_ref": "Voie de référence de la trame",
     "align_method": "Méthode de calage",
+    "setpoints_enabled": "Comparer les mesures aux consignes (graphiques, RECAP, DATA)",
+    "setpoints": "Consignes de l'expérimentation",
+    "treatments": "Traitement de chaque capteur",
     "trim_first": "Points supprimés en début de voie",
     "trim_last": "Points supprimés en fin de voie",
     "recap_daily": "Tableau journalier",
@@ -231,6 +246,8 @@ def load_options() -> Options:
         return Options()
     known = {f.name for f in fields(Options)}
     try:
+        if not isinstance(data.get("treatments", {}), dict):
+            data["treatments"] = {}
         # réglage « Rééchantillonnage (min) » des versions <= 1.2
         if data.get("resample_min") and "grid_mode" not in data:
             data.update(grid_mode="average", avg_value=float(data["resample_min"]), avg_unit="min")

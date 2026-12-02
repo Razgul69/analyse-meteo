@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .options import Options
+from .consignes import active, setpoint_stats, treatment_of
 from .plots import family_limits, make_graphs
 from .processing import (air_t_channels, daily_stats, daily_vpd, daynight_stats, global_stats, period_stats,
                          prepare, vpd_series, window_stats)
@@ -76,7 +77,22 @@ def run(sources, opts: Options, log=print, progress=lambda p: None):
            "daily": daily_stats(chans) if (opts.recap_daily or opts.recap_vpd or opts.recap_dj) else None,
            "daynight": daynight_stats(chans, opts) if opts.recap_daynight else None,
            "window": window_stats(chans, opts) if opts.window_enabled else (None, {}, None),
-           "scales": family_limits(chans, opts), "pngs": []}
+           "scales": family_limits(chans, opts), "pngs": [],
+           "setpoints": setpoint_stats(chans, opts)}
+    sps = active(opts)
+    groups = {}
+    for c in chans:
+        if treatment_of(c, opts):
+            groups.setdefault(treatment_of(c, opts), []).append(c.sensor)
+    if sps and groups:
+        steps.append("Traitements : " + " ; ".join(
+            f"{name} = {', '.join(dict.fromkeys(sensors))}" for name, sensors in groups.items()) + ".")
+    for sp in sps:
+        hit = [c for c in chans if sp.matches(c, treatment_of(c, opts))]
+        if hit:
+            steps.append(f"Consigne {sp.name} ({', '.join(c.label for c in hit)}) : {sp.summary(hit[0].unit)}.")
+        else:
+            log(f"Consigne « {sp.name} » ignorée : aucune voie ne correspond (vérifier le traitement des capteurs).")
     progress(25)
 
     tmp = None

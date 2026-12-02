@@ -8,6 +8,7 @@ import xlsxwriter.utility
 from . import APP_NAME, __version__
 from .model import DECIMALS, FAMILIES
 from .processing import air_t_channels
+from .consignes import evaluate_for
 from .excel_charts import DATA_SHEET, add_excel_charts, write_graph_data
 
 MAX_ROWS = 1_048_575
@@ -117,6 +118,27 @@ def _dictionary(ctx):
                 f"{FAMILIES.get(c.family, c.family)} – {c.variable} – capteur {c.sensor}. {origin}",
                 f"{c.source} ({c.fmt})" + (f", n° série {c.serial}" if c.serial else ""), _letter(3 + i),
                 _fmt_td(step), c.unit)
+        with_sp = [c for c in chans if evaluate_for(c, opts) is not None]
+        for k, c in enumerate(with_sp):
+            add("DATA", "Mesures", _consigne_column(c),
+                f"Consigne de l'expérimentation pour {c.label} à la date de la ligne (jour, nuit, pic et transitions).",
+                "Consignes saisies dans l'application (voir Traitements appliqués)", _letter(3 + len(chans) + k),
+                unit=c.unit)
+
+    if ctx["setpoints"]:
+        t = "Consignes et écarts"
+        for h, d in (("Traitement", "Traitement du capteur (conditions appliquées dans la chambre), s'il est renseigné."),
+                     ("Voie / Phase", "Voie mesurée et phase de la consigne : Nuit, Nuit→Jour et Jour→Nuit "
+                                      "(transitions), Jour, Montée (transition avant le pic), Pic (palier), Descente "
+                                      "(transition après le pic), Ensemble."),
+                     ("Consigne", "Moyenne de la consigne aux dates des mesures de la phase."),
+                     ("Mesure", "Moyenne des mesures de la phase."),
+                     ("Écart moyen", "Moyenne de (mesure − consigne) : positif si la mesure dépasse la consigne."),
+                     ("Écart absolu moyen", "Moyenne de |mesure − consigne|."),
+                     ("Écart maximal", "Écart (mesure − consigne) le plus grand en valeur absolue."),
+                     ("N", "Nombre de mesures de la phase.")):
+            add("RECAP", t, h, d, "Consignes saisies dans l'application",
+                unit="" if h.startswith(("Voie", "Traitement")) else ("nombre" if h == "N" else "unité de la voie"))
 
     u = "unité de la voie"
     for h, d, unit in (("Voie", "Capteur et variable mesurée.", ""), ("Famille", "Famille de mesure.", ""),
@@ -286,6 +308,23 @@ def _recap(ws, f, ctx):
             _val(ws, rr, j, v, [f.bold, f.cell, f.cell, f.cell, nf, nf, nf, nf, f.dt, f.dt][j])
     r = rr + 2
 
+    if ctx["setpoints"]:
+        ws.write(r, 0, "Consignes et écarts (mesure − consigne)", f.h1)
+        ws.write_row(r + 1, 0, ["Voie", "Traitement", "Phase", "Consigne", "Mesure", "Écart moyen",
+                                "Écart absolu moyen", "Écart maximal", "N"], f.hdr)
+        rr = r + 1
+        for treatment, label, _fam, phase, sp, mean, bias, mae, worst, n in ctx["setpoints"]:
+            rr += 1
+            total = phase == "Ensemble"
+            nf = f.num("OTHER", bold=total)
+            ws.write(rr, 0, label, f.bold)
+            ws.write(rr, 1, treatment, f.cell)
+            ws.write(rr, 2, phase, f.bold if total else f.cell)
+            for j, v in enumerate((sp, mean, bias, mae, worst), 3):
+                _val(ws, rr, j, v, nf)
+            ws.write_number(rr, 8, n, f.bold if total else f.cell)
+        r = rr + 2
+
     segs = ctx["segments"]
     if segs:
         ws.write(r, 0, f"Plages horaires détectées automatiquement – profil journalier médian de "
@@ -422,10 +461,19 @@ def _graph(ws, f, ctx):
 
 
 # ---------------------------------------------------------------- DATA
-def _data(wb, f, chans, log):
+def _consigne_column(c):
+    return f"{c.label} consigne ({c.unit})" if c.unit else f"{c.label} consigne"
+
+
+def _data(wb, f, chans, opts, log):
     df = pd.concat({c.column: c.data for c in chans}, axis=1).sort_index()
-    cols = list(df.columns)
     fams = [c.family for c in chans]
+    for c in chans:
+        res = evaluate_for(c, opts, df.index)
+        if res is not None:
+            df[_consigne_column(c)] = res[0]
+            fams.append(c.family)
+    cols = list(df.columns)
     fmts = [f.plain_num(fam) for fam in fams]
     n = len(df)
     per_sheet = MAX_ROWS - 1
@@ -474,7 +522,7 @@ def write_workbook(ctx, log=print):
     gd_cols = add_excel_charts(wb, graph_x, f, ctx) if graph_x else []
     if opts.include_data_sheet:
         log("Onglet DATA")
-        _data(wb, f, ctx["chans"], log)
+        _data(wb, f, ctx["chans"], opts, log)
     if gd_cols:
         write_graph_data(wb.add_worksheet(DATA_SHEET), f, gd_cols)
     readme.activate()

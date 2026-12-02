@@ -11,6 +11,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from matplotlib.ticker import MultipleLocator  # noqa: E402
 
+from .consignes import evaluate_for, plot_line, treatment_of  # noqa: E402
 from .loess import lowess  # noqa: E402
 from .model import AXIS_LABELS, FAMILIES  # noqa: E402
 from .processing import time_mask  # noqa: E402
@@ -19,6 +20,7 @@ SN_COLORS = {"SN1": "#4472C4", "SN2": "#ED7D31", "SN3": "#70AD47", "SN4": "#BF90
              "CO2-1": "#4472C4", "CO2-2": "#ED7D31"}
 CYCLE = ["#4472C4", "#ED7D31", "#70AD47", "#BF9000", "#7030A0", "#C00000", "#00B0F0", "#7F7F7F",
          "#2F5597", "#C55A11", "#548235", "#806000"]
+RAW_ALPHA_SETPOINT = 0.6  # opacité minimale des mesures brutes quand une consigne est tracée
 
 plt.rcParams.update({"font.family": "DejaVu Sans", "axes.grid": True, "grid.alpha": 0.3, "grid.linewidth": 0.5})
 
@@ -64,6 +66,11 @@ def colors_for(chans, base):
     return out
 
 
+def darker(color: str, factor=0.55) -> str:
+    """Teinte foncée d'une couleur '#RRGGBB'."""
+    return "#" + "".join(f"{int(int(color[i:i + 2], 16) * factor):02X}" for i in (1, 3, 5))
+
+
 def family_limits(chans, opts):
     lims = {}
     for fam in dict.fromkeys(c.family for c in chans):
@@ -72,7 +79,8 @@ def family_limits(chans, opts):
             continue
         if not opts.common_scales:
             continue
-        vals = pd.concat([c.data for c in chans if c.family == fam])
+        vals = pd.concat([c.data for c in chans if c.family == fam] +
+                         [r[0].dropna() for r in (evaluate_for(c, opts) for c in chans if c.family == fam) if r])
         lo, hi = float(vals.min()), float(vals.max())
         pad = 0.05 * (hi - lo) or 1.0
         lims[fam] = (lo - pad, hi + pad)
@@ -115,8 +123,9 @@ def loess_curve(fit, opts, sparse):
     return _mask_gaps(x, xs, ys, min_gap_days=2.0 if sparse else 1.0)
 
 
-def _plot(series_list, title, ylabel, fam, ylim, opts, path, sparse=False):
-    """series_list : [(label, couleur, série brute à tracer, série pour LOESS)]."""
+def _plot(series_list, title, ylabel, fam, ylim, opts, path, sparse=False, setpoints=()):
+    """series_list : [(label, couleur, série brute à tracer, série pour LOESS)] ; setpoints : [(label, couleur,
+    consigne)]."""
     xlim = (min(s[2].index.min() for s in series_list), max(s[2].index.max() for s in series_list))
     fig, ax = plt.subplots(figsize=(opts.fig_width, opts.fig_height), dpi=opts.dpi)
     for label, color, raw, fit in series_list:
@@ -125,11 +134,16 @@ def _plot(series_list, title, ylabel, fam, ylim, opts, path, sparse=False):
             # plage horaire : segments courts, sinon quasi invisibles
             alpha = (min(1.0, opts.raw_alpha * 2.5) if sparse else opts.raw_alpha) if smooth else 1.0
             lw = (1.2 if sparse else 0.5) if smooth else 1.0
+            if smooth and setpoints:
+                # comparaison aux consignes : la mesure doit rester lisible sous la courbe lissée
+                alpha, lw = max(alpha, RAW_ALPHA_SETPOINT), max(lw, 0.8)
             ax.plot(raw.index, raw.values, color=color, lw=lw, alpha=alpha,
-                    label=None if smooth else label)
+                    label=None if smooth and not setpoints else label)
         if smooth:
             xs, ys = loess_curve(fit, opts, sparse)
-            ax.plot(mdates.num2date(xs), ys, color=color, lw=opts.line_width, label=f"{label} (LOESS)")
+            ax.plot(mdates.num2date(xs), ys, color=color, lw=opts.line_width, label=f"{label} (LOESS)", zorder=4)
+    for label, color, sp in setpoints:
+        ax.plot(sp.index, sp.values, color=color, lw=1.0, ls="--", label=label, zorder=3)
     ax.set_title(title, fontsize=13, fontweight="bold")
     ax.set_xlabel("Date et heure")
     ax.set_ylabel(ylabel)
@@ -149,10 +163,25 @@ def _plot(series_list, title, ylabel, fam, ylim, opts, path, sparse=False):
 
 
 def build_jobs(chans, opts):
-    """[(titre, [(label, couleur, brut à tracer, série pour LOESS)], axe Y, famille, plage horaire ?)]."""
+    """[(titre, [(label, couleur, brut à tracer, série pour LOESS)], axe Y, famille, plage horaire ?,
+    [(label, couleur, consigne)])]."""
     base = sensor_colors(chans)
     jobs = []
     families = list(dict.fromkeys(c.family for c in chans))
+    consigne = {c.label: r[0] for c, r in ((c, evaluate_for(c, opts)) for c in chans) if r}
+
+    def setpoints(fam_chans, colors, window=False):
+        """Consigne en noir sur un graphique d'une seule voie, sinon dans une teinte foncée de la couleur de la voie."""
+        out = []
+        for c in fam_chans:
+            sp = consigne.get(c.label)
+            if sp is None:
+                continue
+            if window:
+                sp = sp.where(time_mask(sp.index, opts.window_start, opts.window_end))
+            color = "#000000" if len(fam_chans) == 1 else darker(colors[c.label])
+            out.append((f"{c.label} consigne {treatment_of(c, opts)}".strip(), color, plot_line(sp)))
+        return out
 
     def unit_of(fam_chans):
         units = list(dict.fromkeys(c.unit for c in fam_chans if c.unit))
@@ -166,11 +195,12 @@ def build_jobs(chans, opts):
             sensors = ", ".join(dict.fromkeys(c.sensor for c in fc))
             title = f"{FAMILIES.get(fam, fam)} - {sensors}"
             jobs.append((title, [(c.label, colors[c.label], break_gaps(c.data), c.data) for c in fc], ylabel, fam,
-                         False))
+                         False, setpoints(fc, colors)))
         if opts.graph_per_channel:
             for c in fc:
                 jobs.append((f"{FAMILIES.get(fam, fam)} - {c.label}",
-                             [(c.label, colors[c.label], break_gaps(c.data), c.data)], ylabel, fam, False))
+                             [(c.label, colors[c.label], break_gaps(c.data), c.data)], ylabel, fam, False,
+                             setpoints([c], colors)))
 
     if opts.window_enabled and opts.graph_window:
         for fam in families:
@@ -186,7 +216,8 @@ def build_jobs(chans, opts):
                 series.append((c.label, colors[c.label], raw, c.data[m]))
             title = f"{FAMILIES.get(fam, fam)} {opts.window_start}-{opts.window_end} - " + \
                     ", ".join(dict.fromkeys(c.sensor for c in fc))
-            jobs.append((title, series, AXIS_LABELS.get(fam, fam) + unit_of(fc), fam, True))
+            jobs.append((title, series, AXIS_LABELS.get(fam, fam) + unit_of(fc), fam, True,
+                         setpoints(fc, colors, window=True)))
 
     return jobs
 
@@ -198,9 +229,9 @@ def make_graphs(chans, opts, out_dir: Path, prefix: str, log=print):
     jobs = build_jobs(chans, opts)
 
     results = []
-    for i, (title, series, ylabel, fam, sparse) in enumerate(jobs, 1):
+    for i, (title, series, ylabel, fam, sparse, setpoints) in enumerate(jobs, 1):
         path = out_dir / f"{prefix}_{i:02d}_{slug(title)}.png"
         log(f"Graphique {i}/{len(jobs)} : {title}")
-        _plot(series, title, ylabel, fam, lims.get(fam), opts, path, sparse)
+        _plot(series, title, ylabel, fam, lims.get(fam), opts, path, sparse, setpoints)
         results.append((title, path))
     return results
