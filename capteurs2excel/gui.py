@@ -692,7 +692,7 @@ class App:
         g2 = ttk.LabelFrame(f, text="Lissage et style", padding=6)
         g2.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
         for i, n in enumerate(("loess", "loess_span", "loess_iter", "raw_alpha", "line_width", "co2_tick",
-                               "fig_width", "fig_height", "dpi", "excel_max_points")):
+                               "fig_width", "fig_height", "dpi", "excel_max_points", "graph_avg_minutes")):
             self._field(g2, n, i)
 
         g3 = ttk.LabelFrame(f, text="Échelles fixes (prioritaires sur les échelles automatiques)", padding=6)

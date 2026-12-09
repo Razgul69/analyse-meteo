@@ -56,28 +56,27 @@ def add_excel_charts(wb, ws, f, ctx):
                 continue
             smooth = opts.loess and fit.count() >= 10
             if opts.show_raw or not smooth:
-                pts = _thin(fit, opts.excel_max_points)
+                pts = fit if opts.graph_avg_minutes else _thin(fit, opts.excel_max_points)
                 if sparse:
                     # plage horaire : points seuls, une ligne relierait la fin d'un jour au début du suivant
                     style = {"line": {"none": True},
                              "marker": {"type": "circle", "size": 3, "border": {"none": True},
-                                        "fill": {"color": color, "transparency": 40 if smooth else 0}}}
-                    add(label, _serial(pts.index), pts.to_numpy(), style, in_legend=not smooth)
+                                        "fill": {"color": color}}}
+                    add(label, _serial(pts.index), pts.to_numpy(), style)
                 else:
                     pts = break_gaps(pts)
-                    # avec une consigne, la mesure reste lisible sous la courbe lissée et figure dans la légende
-                    style = {"line": {"color": color, "width": 0.75 if smooth else 1.25,
-                                      **({"transparency": 40 if setpoints else 70} if smooth else {})},
+                    style = {"line": {"color": color, "width": max(opts.line_width, 1.5)},
                              "marker": {"type": "none"}}
-                    add(label, _serial(pts.index), pts.to_numpy(), style, in_legend=not smooth or bool(setpoints))
+                    add(label, _serial(pts.index), pts.to_numpy(), style)
             if smooth:
                 xs, ys = loess_curve(fit, opts, sparse)
                 add(f"{label} (LOESS)", xs + _EPOCH_OFFSET, ys,
-                    {"line": {"color": color, "width": opts.line_width}, "marker": {"type": "none"}})
+                    {"line": {"color": color, "width": 1.0, "transparency": 40}, "marker": {"type": "none"}})
         if xs_all:
             for label, color, sp in setpoints:
                 add(label, _serial(sp.index), sp.to_numpy(),
-                    {"line": {"color": color, "width": 1.0, "dash_type": "dash"}, "marker": {"type": "none"}})
+                    {"line": {"color": color, "width": 0.9, "transparency": 40, "dash_type": "dash"},
+                     "marker": {"type": "none"}})
         if not xs_all:
             continue
 

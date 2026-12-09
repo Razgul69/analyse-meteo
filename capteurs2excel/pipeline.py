@@ -23,6 +23,9 @@ def run(sources, opts: Options, log=print, progress=lambda p: None):
     log("Préparation des voies")
     chans, steps = prepare(channels, opts, log)
     log(f"{len(chans)} voie(s) : " + ", ".join(c.label for c in chans))
+    if opts.graph_avg_minutes:
+        steps.append(f"Graphiques et moyennes jour/nuit du TOTAL BY DAY : moyennes par intervalles de "
+                     f"{opts.graph_avg_minutes} min, datées du début de chaque intervalle ; DATA inchangé.")
     progress(15)
 
     segments, detect_label, detect_family = [], "", "OTHER"
@@ -70,6 +73,7 @@ def run(sources, opts: Options, log=print, progress=lambda p: None):
     ctx = {"opts": opts, "sources": sources, "chans": chans, "steps": steps,
            "segments": segments, "detect_label": detect_label, "detect_family": detect_family,
            "vpd": daily_vpd(vpd) if opts.recap_vpd else {},
+           "vpd_raw": vpd if opts.recap_vpd else {},
            "periods": periods, "period_label": period_label,
            "period_df": period_stats(chans, periods, opts, vpd) if periods else None,
            "excel_charts": opts.graphs_enabled and opts.excel_charts,

@@ -7,8 +7,9 @@ import xlsxwriter.utility
 
 from . import APP_NAME, __version__
 from .model import DECIMALS, FAMILIES
-from .processing import air_t_channels
-from .consignes import evaluate_for
+from .processing import air_t_channels, graph_average, hhmm_seconds, tod_seconds
+from .consignes import evaluate_for, treatment_of
+from .plots import sensor_colors
 from .excel_charts import DATA_SHEET, add_excel_charts, write_graph_data
 
 MAX_ROWS = 1_048_575
@@ -125,29 +126,25 @@ def _dictionary(ctx):
                 "Consignes saisies dans l'application (voir Traitements appliqués)", _letter(3 + len(chans) + k),
                 unit=c.unit)
 
-    if ctx["setpoints"]:
-        t = "Consignes et écarts"
-        for h, d in (("Traitement", "Traitement du capteur (conditions appliquées dans la chambre), s'il est renseigné."),
-                     ("Voie / Phase", "Voie mesurée et phase de la consigne : Nuit, Nuit→Jour et Jour→Nuit "
-                                      "(transitions), Jour, Montée (transition avant le pic), Pic (palier), Descente "
-                                      "(transition après le pic), Ensemble."),
-                     ("Consigne", "Moyenne de la consigne aux dates des mesures de la phase."),
-                     ("Mesure", "Moyenne des mesures de la phase."),
-                     ("Écart moyen", "Moyenne de (mesure − consigne) : positif si la mesure dépasse la consigne."),
-                     ("Écart absolu moyen", "Moyenne de |mesure − consigne|."),
-                     ("Écart maximal", "Écart (mesure − consigne) le plus grand en valeur absolue."),
-                     ("N", "Nombre de mesures de la phase.")):
-            add("RECAP", t, h, d, "Consignes saisies dans l'application",
-                unit="" if h.startswith(("Voie", "Traitement")) else ("nombre" if h == "N" else "unité de la voie"))
+    if opts.recap_daynight:
+        for table in ("Synthèse par chambre", "TOTAL BY DAY"):
+            averaging = (f" Pour TOTAL BY DAY, moyennes calculées à partir des intervalles de "
+                         f"{opts.graph_avg_minutes} min utilisés dans GRAPH_DATA ; min/max des mesures."
+                         if table == "TOTAL BY DAY" and opts.graph_avg_minutes else "")
+            add("RECAP", table, "Jour / Nuit / Min / Max",
+                f"Moyennes des mesures de jour ({opts.day_start} inclus à {opts.day_end} exclu) et de nuit, "
+                "minimum et maximum sur la période entière ou la date civile." + averaging, unit="unité de la voie")
+            add("RECAP", table, "Consigne Jour / Nuit",
+                "Moyennes des consignes évaluées aux heures des mesures disponibles, incluant pics et transitions ; "
+                "vides si aucune consigne valide." + averaging, unit="unité de la voie")
+            if opts.recap_vpd:
+                add("RECAP", table, "VPD (kPa) Jour / Nuit / Min / Max",
+                    "Statistiques du VPD calculé à chaque paire température de l'air et humidité du capteur "
+                    "par la formule de Tetens.", unit="kPa")
+        add("RECAP", "TOTAL BY DAY", "Date", "Date civile : la nuit avant et après minuit appartient à sa "
+            "propre date, comme dans le modèle ENORA.", unit="date")
 
     u = "unité de la voie"
-    for h, d, unit in (("Voie", "Capteur et variable mesurée.", ""), ("Famille", "Famille de mesure.", ""),
-                       ("Unité", "Unité de la voie.", ""), ("N", "Nombre de mesures valides.", "nombre"),
-                       ("Moyenne", "Moyenne arithmétique de toutes les mesures.", u),
-                       ("Min", "Plus petite mesure.", u), ("Max", "Plus grande mesure.", u),
-                       ("Écart-type", "Écart-type de l'échantillon.", u),
-                       ("Début / Fin", "Première et dernière mesure de la voie.", "date")):
-        add("RECAP", "Statistiques globales", h, d, "Toute la période", unit=unit)
 
     if segs:
         for h, d, unit in (("Plage", "Palier horaire stable d'un jour à l'autre.", ""),
@@ -169,7 +166,7 @@ def _dictionary(ctx):
             add("RECAP", f"Plage {opts.window_start}–{opts.window_end} – détail", "<voie> Moy / Min / Max / N",
                 "Mêmes statistiques, jour par jour. La dernière ligne donne la moyenne de la période.", unit=u)
 
-    if opts.recap_daily or opts.recap_vpd or opts.recap_dj:
+    if not opts.recap_daynight and (opts.recap_daily or opts.recap_vpd or opts.recap_dj):
         add("RECAP", "Tableau journalier", "Date", "Jour calendaire (00:00 à 24:00).", unit="date")
         if opts.recap_daily:
             add("RECAP", "Tableau journalier", "<voie> Moy / Min / Max",
@@ -189,11 +186,6 @@ def _dictionary(ctx):
             add("RECAP", "Tableau journalier", "<voie> Degrés-jours – Σ DJ",
                 "Somme cumulée des degrés-jours depuis le premier jour.", "Formule Excel (cumul de la colonne DJ jour).",
                 unit="°C·j")
-    if opts.recap_daynight:
-        add("RECAP", "Jour / nuit", "<voie> Jour / Nuit",
-            f"Moyenne du jour ({opts.day_start}–{opts.day_end}) et de la nuit (le reste) ; la nuit après minuit est "
-            "rattachée à la veille.", unit=u)
-
     if ctx["periods"]:
         t = "Périodes"
         add("RECAP", t, "Période / Début / Fin / Jours",
@@ -210,7 +202,8 @@ def _dictionary(ctx):
         add("GRAPH_DATA", "Points des graphiques Excel", "G<n> <voie> – horodatage",
             "Date et heure du point (n = numéro du graphique dans Graph_Excel).", unit="date")
         add("GRAPH_DATA", "Points des graphiques Excel", "G<n> <voie>",
-            "Mesure (éclaircie à 3000 points max. par courbe par défaut).", unit=u)
+            (f"Moyenne par intervalle de {opts.graph_avg_minutes} min, datée du début de l'intervalle."
+             if opts.graph_avg_minutes else "Mesure (éclaircie selon la limite de points Excel)."), unit=u)
         if opts.loess:
             add("GRAPH_DATA", "Points des graphiques Excel", "G<n> <voie> (LOESS)",
                 f"Courbe lissée LOESS (span {opts.loess_span}) calculée par l'application.", unit=u)
@@ -278,6 +271,98 @@ def _multi_header(ws, f, r, firsts, groups):
     return r + 2
 
 
+def _chamber_recap(ws, f, ctx, r):
+    opts = ctx["opts"]
+    chans = [c for c in ctx["chans"] if c.family in ("T", "RH")]
+    colors = sensor_colors(ctx["chans"])
+    headers = {}
+    for sensor, color in colors.items():
+        headers[sensor] = f.wb.add_format({"bold": True, "font_color": "white", "bg_color": color,
+                                           "border": 1, "align": "center", "valign": "vcenter",
+                                           "text_wrap": True})
+
+    def stats(s):
+        t = tod_seconds(s.index)
+        a, b = hhmm_seconds(opts.day_start), hhmm_seconds(opts.day_end)
+        day = (t >= a) & (t < b) if a < b else (t >= a) | (t < b)
+        return (s[day].mean(), s[~day].mean(), s.min(), s.max())
+
+    entries = []
+    for sensor in dict.fromkeys(c.sensor for c in chans):
+        for c in (c for c in chans if c.sensor == sensor):
+            res = evaluate_for(c, opts)
+            sp = res[0].where(c.data.notna()) if res is not None else None
+            entries.append((sensor, c.column, c.family, c.data, sp))
+        if sensor in ctx["vpd_raw"]:
+            entries.append((sensor, f"{sensor} VPD (kPa)", "VPD", ctx["vpd_raw"][sensor], None))
+    if not entries:
+        return r
+
+    names = ["Jour", "Nuit", "Min", "Max"]
+    target_names = ["Consigne Jour", "Consigne Nuit"]
+    ws.write(r, 0, "Synthèse par chambre – température, RH et VPD", f.h1)
+    ws.write(r + 1, 0, f"Jour : {opts.day_start} inclus à {opts.day_end} exclu ; nuit : reste de la date civile.",
+             f.note)
+    ws.write_row(r + 2, 0, ["Chambre", "Traitement", "Variable"] + names + target_names, f.hdr)
+    r += 3
+    for sensor, label, family, data, sp in entries:
+        ws.write(r, 0, sensor, headers[sensor.upper()])
+        chan = next(c for c in chans if c.sensor == sensor)
+        ws.write(r, 1, treatment_of(chan, opts), f.cell)
+        ws.write(r, 2, label, f.cell)
+        averaged = graph_average(data, opts.graph_avg_minutes)
+        vals = list(stats(averaged)[:2]) + [data.min(), data.max()]
+        averaged_sp = graph_average(sp, opts.graph_avg_minutes) if sp is not None else None
+        vals += list(stats(averaged_sp)[:2]) if averaged_sp is not None else [None] * 2
+        for col, value in enumerate(vals, 3):
+            _val(ws, r, col, value, f.num(family))
+        r += 1
+    r += 1
+    ws.write(r, 0, "TOTAL BY DAY – synthèse journalière par chambre", f.h1)
+    note = (f"Moyennes jour/nuit sur intervalles de {opts.graph_avg_minutes} min ; min/max des mesures."
+            if opts.graph_avg_minutes else "Consignes évaluées aux dates des mesures.")
+    ws.write(r + 1, 0, note, f.note)
+    r += 2
+    ws.write(r, 0, "Date", f.hdr)
+    col = 1
+    for sensor, label, _, _, sp in entries:
+        width = 4 + (2 if sp is not None else 0)
+        ws.merge_range(r, col, r, col + width - 1, label, headers[sensor.upper()])
+        col += width
+    r += 1
+    ws.write(r, 0, "Date", f.hdr)
+    col = 1
+    for sensor, _, _, _, sp in entries:
+        for name in names + (target_names if sp is not None else []):
+            ws.write(r, col, name, headers[sensor.upper()])
+            col += 1
+    ws.set_row(r, 34)
+    r += 1
+    grouped = []
+    for _, _, _, data, sp in entries:
+        averaged = graph_average(data, opts.graph_avg_minutes)
+        target = graph_average(sp, opts.graph_avg_minutes) if sp is not None else None
+        grouped.append((data.groupby(data.index.normalize()), averaged.groupby(averaged.index.normalize()),
+                        target.groupby(target.index.normalize()) if target is not None else None))
+    days = sorted(set().union(*(set(raw.groups) | set(avg.groups) for raw, avg, _ in grouped)))
+    for day in days:
+        ws.write_datetime(r, 0, day.to_pydatetime(), f.date)
+        col = 1
+        for (_, _, family, _, sp), (data_groups, avg_groups, sp_groups) in zip(entries, grouped):
+            data = data_groups.get_group(day) if day in data_groups.groups else None
+            averaged = avg_groups.get_group(day) if day in avg_groups.groups else None
+            values = list(stats(averaged)[:2]) if averaged is not None else [None] * 2
+            values += [data.min(), data.max()] if data is not None else [None] * 2
+            if sp is not None:
+                target = sp_groups.get_group(day) if day in sp_groups.groups else None
+                values += list(stats(target)[:2]) if target is not None else [None] * 2
+            for value in values:
+                _val(ws, r, col, value, f.num(family))
+                col += 1
+        r += 1
+    return r + 1
+
+
 def _recap(ws, f, ctx):
     opts, chans = ctx["opts"], ctx["chans"]
     fam_of = {c.label: c.family for c in chans}
@@ -294,36 +379,8 @@ def _recap(ws, f, ctx):
     ws.write(0, 0, "RECAP", f.title)
     ws.write(1, 0, f"Période : {t0:%d/%m/%Y %H:%M} → {t1:%d/%m/%Y %H:%M} – {len(chans)} voie(s)")
     r = 3
-    ws.write(r, 0, "Statistiques globales", f.h1)
-    gs = ctx["global"]
-    rows = [(g["Voie"], g["Famille"], g["Unité"], g["N"], g["Moyenne"], g["Min"], g["Max"], g["Écart-type"],
-             g["Début"], g["Fin"]) for g in gs]
-    hdr = ["Voie", "Famille", "Unité", "N", "Moyenne", "Min", "Max", "Écart-type", "Début", "Fin"]
-    ws.write_row(r + 1, 0, hdr, f.hdr)
-    rr = r + 1
-    for g, row in zip(gs, rows):
-        rr += 1
-        nf = f.num(g["_fam"])
-        for j, v in enumerate(row):
-            _val(ws, rr, j, v, [f.bold, f.cell, f.cell, f.cell, nf, nf, nf, nf, f.dt, f.dt][j])
-    r = rr + 2
-
-    if ctx["setpoints"]:
-        ws.write(r, 0, "Consignes et écarts (mesure − consigne)", f.h1)
-        ws.write_row(r + 1, 0, ["Voie", "Traitement", "Phase", "Consigne", "Mesure", "Écart moyen",
-                                "Écart absolu moyen", "Écart maximal", "N"], f.hdr)
-        rr = r + 1
-        for treatment, label, _fam, phase, sp, mean, bias, mae, worst, n in ctx["setpoints"]:
-            rr += 1
-            total = phase == "Ensemble"
-            nf = f.num("OTHER", bold=total)
-            ws.write(rr, 0, label, f.bold)
-            ws.write(rr, 1, treatment, f.cell)
-            ws.write(rr, 2, phase, f.bold if total else f.cell)
-            for j, v in enumerate((sp, mean, bias, mae, worst), 3):
-                _val(ws, rr, j, v, nf)
-            ws.write_number(rr, 8, n, f.bold if total else f.cell)
-        r = rr + 2
+    if opts.recap_daynight:
+        r = _chamber_recap(ws, f, ctx, r)
 
     segs = ctx["segments"]
     if segs:
@@ -390,7 +447,8 @@ def _recap(ws, f, ctx):
             r += 1
         return r
 
-    show_daily = (opts.recap_daily or opts.recap_vpd or opts.recap_dj) and not ctx["daily"].empty
+    show_daily = (not opts.recap_daynight and (opts.recap_daily or opts.recap_vpd or opts.recap_dj)
+                  and not ctx["daily"].empty)
     if show_daily:
         daily = ctx["daily"]
         labels = set(daily.columns.get_level_values(0))
@@ -408,10 +466,6 @@ def _recap(ws, f, ctx):
                             "label": c.label} for c in djs]
         r = daily_block(r, "Tableau journalier – ensemble de la période", daily,
                         {"mean": "Moy", "min": "Min", "max": "Max"}, extras, base_cell) + 1
-
-    if opts.recap_daynight and not ctx["daynight"].empty:
-        r = daily_block(r, f"Moyennes jour ({opts.day_start}–{opts.day_end}) / nuit", ctx["daynight"],
-                        {"Jour": "Jour", "Nuit": "Nuit"}) + 1
 
     if opts.window_enabled and not wdaily.empty:
         r = daily_block(r, f"Plage {opts.window_start}–{opts.window_end} – détail journalier", wdaily,

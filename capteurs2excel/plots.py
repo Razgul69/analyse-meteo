@@ -1,5 +1,6 @@
 """Graphiques PNG (style ENORA : mesures brutes fines + LOESS épais, échelles communes par famille)."""
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import matplotlib
@@ -14,14 +15,12 @@ from matplotlib.ticker import MultipleLocator  # noqa: E402
 from .consignes import evaluate_for, plot_line, treatment_of  # noqa: E402
 from .loess import lowess  # noqa: E402
 from .model import AXIS_LABELS, FAMILIES  # noqa: E402
-from .processing import time_mask  # noqa: E402
+from .processing import graph_average, time_mask  # noqa: E402
 
 SN_COLORS = {"SN1": "#4472C4", "SN2": "#ED7D31", "SN3": "#70AD47", "SN4": "#BF9000",
              "CO2-1": "#4472C4", "CO2-2": "#ED7D31"}
 CYCLE = ["#4472C4", "#ED7D31", "#70AD47", "#BF9000", "#7030A0", "#C00000", "#00B0F0", "#7F7F7F",
          "#2F5597", "#C55A11", "#548235", "#806000"]
-RAW_ALPHA_SETPOINT = 0.6  # opacité minimale des mesures brutes quand une consigne est tracée
-
 plt.rcParams.update({"font.family": "DejaVu Sans", "axes.grid": True, "grid.alpha": 0.3, "grid.linewidth": 0.5})
 
 
@@ -132,18 +131,16 @@ def _plot(series_list, title, ylabel, fam, ylim, opts, path, sparse=False, setpo
         smooth = opts.loess and fit.count() >= 10
         if opts.show_raw or not smooth:
             # plage horaire : segments courts, sinon quasi invisibles
-            alpha = (min(1.0, opts.raw_alpha * 2.5) if sparse else opts.raw_alpha) if smooth else 1.0
-            lw = (1.2 if sparse else 0.5) if smooth else 1.0
-            if smooth and setpoints:
-                # comparaison aux consignes : la mesure doit rester lisible sous la courbe lissée
-                alpha, lw = max(alpha, RAW_ALPHA_SETPOINT), max(lw, 0.8)
+            alpha = max(opts.raw_alpha, 0.9) if smooth else 1.0
+            lw = max(opts.line_width, 1.5) if smooth else max(opts.line_width, 1.0)
             ax.plot(raw.index, raw.values, color=color, lw=lw, alpha=alpha,
-                    label=None if smooth and not setpoints else label)
+                    label=label, zorder=4)
         if smooth:
             xs, ys = loess_curve(fit, opts, sparse)
-            ax.plot(mdates.num2date(xs), ys, color=color, lw=opts.line_width, label=f"{label} (LOESS)", zorder=4)
+            ax.plot(mdates.num2date(xs), ys, color=color, lw=1.0, alpha=0.6,
+                    label=f"{label} (LOESS)", zorder=2)
     for label, color, sp in setpoints:
-        ax.plot(sp.index, sp.values, color=color, lw=1.0, ls="--", label=label, zorder=3)
+        ax.plot(sp.index, sp.values, color=color, lw=0.9, alpha=0.6, ls="--", label=label, zorder=2)
     ax.set_title(title, fontsize=13, fontweight="bold")
     ax.set_xlabel("Date et heure")
     ax.set_ylabel(ylabel)
@@ -171,7 +168,7 @@ def build_jobs(chans, opts):
     consigne = {c.label: r[0] for c, r in ((c, evaluate_for(c, opts)) for c in chans) if r}
 
     def setpoints(fam_chans, colors, window=False):
-        """Consigne en noir sur un graphique d'une seule voie, sinon dans une teinte foncée de la couleur de la voie."""
+        """Consigne dans la couleur de la voie, en pointillés sur le graphique."""
         out = []
         for c in fam_chans:
             sp = consigne.get(c.label)
@@ -179,7 +176,8 @@ def build_jobs(chans, opts):
                 continue
             if window:
                 sp = sp.where(time_mask(sp.index, opts.window_start, opts.window_end))
-            color = "#000000" if len(fam_chans) == 1 else darker(colors[c.label])
+            sp = graph_average(sp, opts.graph_avg_minutes)
+            color = colors[c.label]
             out.append((f"{c.label} consigne {treatment_of(c, opts)}".strip(), color, plot_line(sp)))
         return out
 
@@ -187,8 +185,9 @@ def build_jobs(chans, opts):
         units = list(dict.fromkeys(c.unit for c in fam_chans if c.unit))
         return f" ({', '.join(units)})" if units else ""
 
+    plot_chans = [replace(c, data=graph_average(c.data, opts.graph_avg_minutes)) for c in chans]
     for fam in families:
-        fc = [c for c in chans if c.family == fam]
+        fc = [c for c in plot_chans if c.family == fam]
         colors = colors_for(fc, base)
         ylabel = AXIS_LABELS.get(fam, fam) + unit_of(fc)
         if opts.graph_overlay and (len(fc) > 1 or not opts.graph_per_channel):
@@ -206,7 +205,7 @@ def build_jobs(chans, opts):
         for fam in families:
             if fam not in opts.window_families:
                 continue
-            fc = [c for c in chans if c.family == fam]
+            fc = [c for c in plot_chans if c.family == fam]
             colors = colors_for(fc, base)
             series = []
             for c in fc:

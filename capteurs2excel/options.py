@@ -80,6 +80,7 @@ class Options:
     graph_window: bool = True
     excel_charts: bool = True
     excel_max_points: int = 3000
+    graph_avg_minutes: int = 0
     loess: bool = True
     loess_span: float = 0.12
     loess_iter: int = 1
@@ -145,7 +146,8 @@ class Options:
                 err.append(f"Période {i} : dates invalides (AAAA-MM-JJ).")
         if not 0 <= self.raw_alpha <= 1:
             err.append("Transparence mesures brutes : valeur entre 0 et 1.")
-        for name in ("trim_first", "trim_last", "window_weeks", "loess_iter", "co2_tick", "excel_max_points"):
+        for name in ("trim_first", "trim_last", "window_weeks", "loess_iter", "co2_tick", "excel_max_points",
+                     "graph_avg_minutes"):
             if getattr(self, name) < 0:
                 err.append(f"{LABELS[name]} : valeur positive attendue.")
         for fam, lim in self.manual_scales.items():
@@ -217,6 +219,7 @@ LABELS = {
     "graph_window": "Graphique plage horaire",
     "excel_charts": "Graphiques Excel natifs modifiables (onglets Graph_Excel et GRAPH_DATA)",
     "excel_max_points": "Points max par courbe Excel (0 = tous)",
+    "graph_avg_minutes": "Moyenne graphes et TOTAL BY DAY (min, 0 = aucune)",
     "loess": "Lissage LOESS",
     "loess_span": "Span LOESS",
     "loess_iter": "Itérations robustes LOESS",

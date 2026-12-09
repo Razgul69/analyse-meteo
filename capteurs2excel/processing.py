@@ -170,6 +170,11 @@ def hhmm_seconds(v: str) -> int:
     return int(h) * 3600 + int(m) * 60
 
 
+def graph_average(s, minutes):
+    """Moyennes par intervalle calé sur minuit, étiquetées par le début de l'intervalle."""
+    return s.resample(f"{minutes}min", origin="start_day").mean().dropna() if minutes else s
+
+
 def time_mask(index, start: str, end: str):
     """Masque [start, end] inclusif ; gère les plages qui passent minuit."""
     t = tod_seconds(index)
