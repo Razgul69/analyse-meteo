@@ -25,30 +25,23 @@ def _thin(s, max_points):
 
 
 def add_excel_charts(wb, ws, f, ctx):
-    """Crée les graphiques sur `ws` ; renvoie les colonnes (en-tête, x, y) à écrire dans GRAPH_DATA."""
+    """Crée les graphiques sur `ws` ; renvoie les blocs (n°, x, [(en-tête, y)]) à écrire dans GRAPH_DATA.
+    Les séries d'un graphique partagent une même colonne d'horodatage."""
     opts = ctx["opts"]
     ws.write(0, 0, "Graphiques Excel natifs – clic droit > Mise en forme / Sélectionner des données ; "
                    f"données dans l'onglet {DATA_SHEET}"
                    + (f" ; LOESS span={opts.loess_span}" if opts.loess else ""), f.title)
-    cols = []
+    blocks, next_col = [], 0
     for i, (title, series, ylabel, fam, sparse, setpoints) in enumerate(build_jobs(ctx["chans"], opts)):
         ch = wb.add_chart({"type": "scatter", "subtype": "straight"})
-        hidden, n_added, xs_all = [], 0, []
+        pending, xs_all = [], []
 
-        def add(name, x, y, style, in_legend=True):
-            nonlocal n_added
+        def add(name, x, y, style, in_legend=True, smooth=False):
             if len(x) == 0:
                 return
-            c0 = 2 * len(cols)
-            cols.append((f"G{i + 1} {name}", np.asarray(x, float), np.asarray(y, float)))
-            n = len(x)
-            ch.add_series({"name": name, "categories": [DATA_SHEET, 1, c0, n, c0],
-                           "values": [DATA_SHEET, 1, c0 + 1, n, c0 + 1], **style})
-            xs_all.append(np.nanmin(x))
-            xs_all.append(np.nanmax(x))
-            if not in_legend:
-                hidden.append(n_added)
-            n_added += 1
+            x, y = np.asarray(x, float), np.asarray(y, float)
+            pending.append((name, x, y, style, in_legend, smooth))
+            xs_all.extend([np.nanmin(x), np.nanmax(x)])
 
         for label, color, _raw, fit in series:
             fit = fit.dropna()
@@ -71,14 +64,30 @@ def add_excel_charts(wb, ws, f, ctx):
             if smooth:
                 xs, ys = loess_curve(fit, opts, sparse)
                 add(f"{label} (LOESS)", xs + _EPOCH_OFFSET, ys,
-                    {"line": {"color": color, "width": 1.0, "transparency": 40}, "marker": {"type": "none"}})
+                    {"line": {"color": color, "width": 1.0, "transparency": 40}, "marker": {"type": "none"}},
+                    smooth=True)
         if xs_all:
             for label, color, sp in setpoints:
                 add(label, _serial(sp.index), sp.to_numpy(),
                     {"line": {"color": color, "width": 0.9, "transparency": 40, "dash_type": "dash"},
-                     "marker": {"type": "none"}})
+                     "marker": {"type": "none"}}, smooth=True)
         if not xs_all:
             continue
+
+        # grille commune : les courbes lissées et les consignes sont rapportées à l'horodatage des mesures
+        base = [x for _, x, _, _, _, smooth in pending if not smooth] or [x for _, x, _, _, _, _ in pending]
+        grid = np.unique(np.concatenate(base))
+        c0, hidden, ys_list = next_col, [], []
+        for k, (name, x, y, style, in_legend, smooth) in enumerate(pending):
+            col = _on_grid(grid, x, y, smooth)
+            ys_list.append((f"G{i + 1} {name}", col))
+            n = len(grid)
+            ch.add_series({"name": name, "categories": [DATA_SHEET, 1, c0, n, c0],
+                           "values": [DATA_SHEET, 1, c0 + 1 + k, n, c0 + 1 + k], **style})
+            if not in_legend:
+                hidden.append(k)
+        blocks.append((i + 1, grid, ys_list))
+        next_col += 1 + len(pending)
 
         xlim, ylim, xticks, yticks = ctx["graph_axes"][i]
         x0, x1 = xlim[0] + _EPOCH_OFFSET, xlim[1] + _EPOCH_OFFSET
@@ -98,18 +107,39 @@ def add_excel_charts(wb, ws, f, ctx):
         ch.set_legend({"position": "top", "delete_series": hidden})
         ch.set_size({"width": 1100, "height": 420})
         ws.insert_chart(2 + i * 23, 0, ch)
-    return cols
+    return blocks
 
 
-def write_graph_data(ws, f, cols):
-    for k, (header, _, _) in enumerate(cols):
-        ws.write(0, 2 * k, f"{header} – horodatage", f.hdr)
-        ws.write(0, 2 * k + 1, header, f.hdr)
+def _on_grid(grid, x, y, smooth):
+    """Valeurs de la série sur la grille ; les courbes lissées et consignes sont interpolées, sans extrapoler."""
+    if not smooth:
+        out = np.full(len(grid), np.nan)
+        out[np.searchsorted(grid, x)] = y
+        return out
+    ok = ~np.isnan(x) & ~np.isnan(y)
+    x, y = x[ok], y[ok]
+    if len(x) == 0:
+        return np.full(len(grid), np.nan)
+    return np.interp(grid, x, y, left=np.nan, right=np.nan)
+
+
+def write_graph_data(ws, f, blocks):
+    col = 0
+    for n, grid, series in blocks:
+        ws.write(0, col, f"G{n} horodatage", f.hdr)
+        for k, (header, _) in enumerate(series):
+            ws.write(0, col + 1 + k, header, f.hdr)
+        ws.set_column(col, col + len(series), 17)
+        col += 1 + len(series)
     ws.set_row(0, 45)
-    ws.set_column(0, 2 * len(cols) - 1, 17)
     ws.freeze_panes(1, 0)
-    for r in range(max(len(x) for _, x, _ in cols)):
-        for k, (_, x, y) in enumerate(cols):
-            if r < len(x) and not (np.isnan(x[r]) or np.isnan(y[r])):
-                ws.write_number(r + 1, 2 * k, x[r], f.plain_dt)
-                ws.write_number(r + 1, 2 * k + 1, y[r])
+    # mode mémoire constante : écriture ligne par ligne
+    for r in range(max(len(grid) for _, grid, _ in blocks)):
+        col = 0
+        for _, grid, series in blocks:
+            if r < len(grid):
+                ws.write_number(r + 1, col, grid[r], f.plain_dt)
+                for k, (_, y) in enumerate(series):
+                    if not np.isnan(y[r]):
+                        ws.write_number(r + 1, col + 1 + k, y[r])
+            col += 1 + len(series)

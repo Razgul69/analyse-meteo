@@ -201,14 +201,16 @@ def _dictionary(ctx):
                 f"Moyenne du jour − {opts.dj_base:g} °C", unit="°C·j")
 
     if ctx["excel_charts"]:
-        add("GRAPH_DATA", "Points des graphiques Excel", "G<n> <voie> – horodatage",
-            "Date et heure du point (n = numéro du graphique dans Graph_Excel).", unit="date")
+        add("GRAPH_DATA", "Points des graphiques Excel", "G<n> horodatage",
+            "Date et heure du point, commune à toutes les voies du graphique (n = numéro dans Graph_Excel).",
+            unit="date")
         add("GRAPH_DATA", "Points des graphiques Excel", "G<n> <voie>",
             (f"Moyenne par intervalle de {opts.graph_avg_minutes} min, datée du début de l'intervalle."
              if opts.graph_avg_minutes else "Mesure (éclaircie selon la limite de points Excel)."), unit=u)
         if opts.loess:
             add("GRAPH_DATA", "Points des graphiques Excel", "G<n> <voie> (LOESS)",
-                f"Courbe lissée LOESS (span {opts.loess_span}) calculée par l'application.", unit=u)
+                f"Courbe lissée LOESS (span {opts.loess_span}) calculée par l'application, interpolée aux "
+                "horodatages des mesures.", unit=u)
     return rows
 
 
