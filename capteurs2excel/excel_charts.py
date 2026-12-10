@@ -26,7 +26,7 @@ def _thin(s, max_points):
 
 def add_excel_charts(wb, ws, f, ctx):
     """Crée les graphiques sur `ws` ; renvoie les colonnes (en-tête, x, y) à écrire dans GRAPH_DATA."""
-    opts, lims = ctx["opts"], ctx["scales"]
+    opts = ctx["opts"]
     ws.write(0, 0, "Graphiques Excel natifs – clic droit > Mise en forme / Sélectionner des données ; "
                    f"données dans l'onglet {DATA_SHEET}"
                    + (f" ; LOESS span={opts.loess_span}" if opts.loess else ""), f.title)
@@ -80,19 +80,19 @@ def add_excel_charts(wb, ws, f, ctx):
         if not xs_all:
             continue
 
-        x0, x1 = min(xs_all), max(xs_all)
+        xlim, ylim, xticks, yticks = ctx["graph_axes"][i]
+        x0, x1 = xlim[0] + _EPOCH_OFFSET, xlim[1] + _EPOCH_OFFSET
         span = x1 - x0
         unit = next((u for u in _UNITS if span / u <= 14), 365)
+        if len(xticks) > 1 and np.allclose(np.diff(xticks), np.diff(xticks)[0]):
+            unit = float(xticks[1] - xticks[0])
         fmt = "dd/mm hh:mm" if span <= 2 else ("dd/mm" if span <= 400 else "mm/yyyy")
-        ch.set_x_axis({"name": "Date et heure", "num_format": fmt, "min": math.floor(x0) if span > 2 else x0,
+        ch.set_x_axis({"name": "Date et heure", "num_format": fmt, "min": x0,
                        "max": x1, "major_unit": unit, "major_gridlines": GRID, "label_position": "low",
                        "num_font": {"rotation": -45}})
-        y_axis = {"name": ylabel, "major_gridlines": GRID}
-        lim = lims.get(fam)
-        if lim:
-            y_axis["min"], y_axis["max"] = lim
-            if fam == "CO2" and opts.co2_tick > 0 and (lim[1] - lim[0]) / opts.co2_tick <= 40:
-                y_axis["major_unit"] = opts.co2_tick
+        y_axis = {"name": ylabel, "major_gridlines": GRID, "min": ylim[0], "max": ylim[1]}
+        if len(yticks) > 1 and np.allclose(np.diff(yticks), np.diff(yticks)[0]):
+            y_axis["major_unit"] = float(yticks[1] - yticks[0])
         ch.set_y_axis(y_axis)
         ch.set_title({"name": title, "name_font": {"size": 13}})
         ch.set_legend({"position": "top", "delete_series": hidden})

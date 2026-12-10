@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -39,16 +40,22 @@ class ChamberRecapTest(unittest.TestCase):
             self.assertEqual(trow[0:3], ("SN3", "TSL", "SN3 T (°C)"))
             self.assertEqual((trow[3], trow[5], trow[6]), (35, 10, 50))
             self.assertAlmostEqual(trow[4], 80 / 3)
-            self.assertEqual(trow[7:9], (25, 15))
+            self.assertTrue(all(v is None for v in trow[7:]))
+            rules = next(i for i, row in enumerate(rows) if row[0] == "Consignes de l'expérimentation (valeurs programmées)")
+            self.assertLess(rules, summary)
+            self.assertEqual(rows[rules + 3][:3], ("TSL", "SN3", "SN3 T (°C)"))
+            self.assertIn("16/09/2026", rows[rules + 3][3])
+            self.assertIn("jour 25 °C", rows[rules + 3][4])
+            self.assertIn("nuit 15 °C", rows[rules + 3][4])
             daily = next(i for i, row in enumerate(rows) if row[0] == "TOTAL BY DAY – synthèse journalière par chambre")
             groups, subheads = rows[daily + 2], rows[daily + 3]
             start = groups.index("SN3 T (°C)")
-            self.assertEqual(subheads[start:start + 5], ("Jour", "Nuit", "Min", "Max", "Consigne Jour"))
+            self.assertEqual(subheads[start:start + 4], ("Jour", "Nuit", "Min", "Max"))
             first, second = rows[daily + 4], rows[daily + 5]
             self.assertEqual(first[start:start + 4], (20, 20, 10, 30))
             self.assertEqual(second[start:start + 4], (50, 40, 40, 50))
-            self.assertEqual(first[start + 4:start + 6], (None, None))
-            self.assertEqual(second[start + 4:start + 6], (25, 15))
+            self.assertNotIn("Consigne Jour", subheads)
+            self.assertNotIn("Consigne Nuit", subheads)
             vpd_start = groups.index("SN3 VPD (kPa)")
             self.assertAlmostEqual(first[vpd_start], tetens(20, 50))
             self.assertAlmostEqual(first[vpd_start + 1], (tetens(10, 50) + tetens(30, 50)) / 2)
@@ -75,9 +82,9 @@ class ChamberRecapTest(unittest.TestCase):
         tsl = Setpoint(target="T", day=30, night=21, peak=39, peak_start="10:30", peak_hours=3,
                        rise_hours=1, fall_hours=1, start="16/09/2026", **common)
         self.assertEqual(tsl.evaluate(index[4:])[0].tolist(), [30, 34.5, 39, 39, 34.5, 30, 30, 25.5, 21])
-        tsl_rh = Setpoint(target="RH", day=65, night=95, peak=40, peak_start="10:30", peak_hours=3,
+        tsl_rh = Setpoint(target="RH", day=78, night=95, peak=40, peak_start="10:30", peak_hours=3,
                           rise_hours=1, fall_hours=1, start="16/09/2026", **common)
-        self.assertEqual(tsl_rh.evaluate(index[4:])[0].tolist(), [65, 52.5, 40, 40, 52.5, 65, 65, 80, 95])
+        self.assertEqual(tsl_rh.evaluate(index[4:])[0].tolist(), [78, 59, 40, 40, 59, 78, 78, 86.5, 95])
         nct = Setpoint(target="T", day=26, night=19, peak=32, peak_start="10:30", peak_hours=3,
                        rise_hours=1, fall_hours=1, start="16/09/2026", **common)
         self.assertEqual(nct.evaluate(index[4:])[0].tolist(), [26, 29, 32, 32, 29, 26, 26, 22.5, 19])
@@ -106,7 +113,7 @@ class ChamberRecapTest(unittest.TestCase):
             rows = list(wb["RECAP"].iter_rows(values_only=True))
             daily = next(i for i, row in enumerate(rows) if row[0] == "TOTAL BY DAY – synthèse journalière par chambre")
             start = rows[daily + 2].index("SN1 T (°C)")
-            self.assertEqual(rows[daily + 4][start:start + 6], (45, None, 0, 80, 25, None))
+            self.assertEqual(rows[daily + 4][start:start + 4], (45, None, 0, 80))
             wb.close()
 
     def test_day_interval_crossing_midnight(self):
@@ -148,6 +155,35 @@ class ChamberRecapTest(unittest.TestCase):
             self.assertGreater(int(measurement.get("w")), int(setpoint.get("w")))
             self.assertIsNotNone(loess.find(".//a:alpha", ns))
             self.assertIsNotNone(setpoint.find(".//a:alpha", ns))
+
+    def test_excel_axes_match_png_axes_without_common_scales(self):
+        from capteurs2excel import plots
+
+        index = pd.to_datetime(["2026-09-15 06:12", "2026-09-15 06:47", "2026-09-16 08:31"])
+        chan = Channel("test", "test", "SN1", "T", "°C", "T", pd.Series([12., 20., 35.], index=index))
+        source = Source(Path("test.xlsx"), "test", "", len(index), [chan])
+        with tempfile.TemporaryDirectory() as tmp:
+            opts = Options(output_dir=tmp, output_name="result.xlsx", common_scales=False,
+                           loess=False, export_png=False, window_enabled=False)
+            axes = []
+            original = plots._plot
+
+            def capture(*args, **kwargs):
+                result = original(*args, **kwargs)
+                axes.append(result)
+                return result
+
+            with patch.object(plots, "_plot", side_effect=capture):
+                path, _ = run([source], opts, log=lambda _: None)
+            with ZipFile(path) as archive:
+                root = ElementTree.fromstring(archive.read("xl/charts/chart1.xml"))
+            ns = {"c": "http://schemas.openxmlformats.org/drawingml/2006/chart"}
+            vals = root.findall(".//c:valAx", ns)
+            xlim, ylim, _, _ = axes[0]
+            offset = (pd.Timestamp("1970-01-01") - pd.Timestamp("1899-12-30")).days
+            for axis, expected in zip(vals, ((xlim[0] + offset, xlim[1] + offset), ylim)):
+                self.assertAlmostEqual(float(axis.find("c:scaling/c:min", ns).get("val")), expected[0], places=7)
+                self.assertAlmostEqual(float(axis.find("c:scaling/c:max", ns).get("val")), expected[1], places=7)
 
 
 if __name__ == "__main__":

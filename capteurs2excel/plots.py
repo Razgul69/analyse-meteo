@@ -152,11 +152,15 @@ def _plot(series_list, title, ylabel, fam, ylim, opts, path, sparse=False, setpo
         if (hi - lo) / opts.co2_tick <= 40:
             ax.yaxis.set_major_locator(MultipleLocator(opts.co2_tick))
     _date_axis(ax, *xlim)
+    fig.canvas.draw()
+    xticks, yticks = ax.get_xticks(), ax.get_yticks()
+    axes = (ax.get_xlim(), ax.get_ylim(), xticks, yticks)
     ax.legend(loc="upper right", framealpha=0.9)
     fig.autofmt_xdate(rotation=45)
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
+    return axes
 
 
 def build_jobs(chans, opts):
@@ -227,10 +231,10 @@ def make_graphs(chans, opts, out_dir: Path, prefix: str, log=print):
     lims = family_limits(chans, opts)
     jobs = build_jobs(chans, opts)
 
-    results = []
+    results, axes = [], []
     for i, (title, series, ylabel, fam, sparse, setpoints) in enumerate(jobs, 1):
         path = out_dir / f"{prefix}_{i:02d}_{slug(title)}.png"
         log(f"Graphique {i}/{len(jobs)} : {title}")
-        _plot(series, title, ylabel, fam, lims.get(fam), opts, path, sparse, setpoints)
+        axes.append(_plot(series, title, ylabel, fam, lims.get(fam), opts, path, sparse, setpoints))
         results.append((title, path))
-    return results
+    return results, axes

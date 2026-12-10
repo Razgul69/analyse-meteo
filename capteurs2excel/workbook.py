@@ -8,7 +8,7 @@ import xlsxwriter.utility
 from . import APP_NAME, __version__
 from .model import DECIMALS, FAMILIES
 from .processing import air_t_channels, graph_average, hhmm_seconds, tod_seconds
-from .consignes import evaluate_for, treatment_of
+from .consignes import active, evaluate_for, treatment_of
 from .plots import sensor_colors
 from .excel_charts import DATA_SHEET, add_excel_charts, write_graph_data
 
@@ -134,15 +134,17 @@ def _dictionary(ctx):
             add("RECAP", table, "Jour / Nuit / Min / Max",
                 f"Moyennes des mesures de jour ({opts.day_start} inclus à {opts.day_end} exclu) et de nuit, "
                 "minimum et maximum sur la période entière ou la date civile." + averaging, unit="unité de la voie")
-            add("RECAP", table, "Consigne Jour / Nuit",
-                "Moyennes des consignes évaluées aux heures des mesures disponibles, incluant pics et transitions ; "
-                "vides si aucune consigne valide." + averaging, unit="unité de la voie")
             if opts.recap_vpd:
                 add("RECAP", table, "VPD (kPa) Jour / Nuit / Min / Max",
                     "Statistiques du VPD calculé à chaque paire température de l'air et humidité du capteur "
                     "par la formule de Tetens.", unit="kPa")
         add("RECAP", "TOTAL BY DAY", "Date", "Date civile : la nuit avant et après minuit appartient à sa "
             "propre date, comme dans le modèle ENORA.", unit="date")
+    if active(opts):
+        add("RECAP", "Consignes de l'expérimentation", "Traitement / Chambre / Voie / Consigne",
+            "Consignes configurées par voie et par période, avec valeurs jour, nuit, pics et transitions. "
+            "En cas de chevauchement, une consigne de voie est prioritaire sur une consigne de famille, "
+            "puis une consigne associée à un traitement sur une consigne générale.")
 
     u = "unité de la voie"
 
@@ -290,30 +292,25 @@ def _chamber_recap(ws, f, ctx, r):
     entries = []
     for sensor in dict.fromkeys(c.sensor for c in chans):
         for c in (c for c in chans if c.sensor == sensor):
-            res = evaluate_for(c, opts)
-            sp = res[0].where(c.data.notna()) if res is not None else None
-            entries.append((sensor, c.column, c.family, c.data, sp))
+            entries.append((sensor, c.column, c.family, c.data))
         if sensor in ctx["vpd_raw"]:
-            entries.append((sensor, f"{sensor} VPD (kPa)", "VPD", ctx["vpd_raw"][sensor], None))
+            entries.append((sensor, f"{sensor} VPD (kPa)", "VPD", ctx["vpd_raw"][sensor]))
     if not entries:
         return r
 
     names = ["Jour", "Nuit", "Min", "Max"]
-    target_names = ["Consigne Jour", "Consigne Nuit"]
     ws.write(r, 0, "Synthèse par chambre – température, RH et VPD", f.h1)
     ws.write(r + 1, 0, f"Jour : {opts.day_start} inclus à {opts.day_end} exclu ; nuit : reste de la date civile.",
              f.note)
-    ws.write_row(r + 2, 0, ["Chambre", "Traitement", "Variable"] + names + target_names, f.hdr)
+    ws.write_row(r + 2, 0, ["Chambre", "Traitement", "Variable"] + names, f.hdr)
     r += 3
-    for sensor, label, family, data, sp in entries:
+    for sensor, label, family, data in entries:
         ws.write(r, 0, sensor, headers[sensor.upper()])
         chan = next(c for c in chans if c.sensor == sensor)
         ws.write(r, 1, treatment_of(chan, opts), f.cell)
         ws.write(r, 2, label, f.cell)
         averaged = graph_average(data, opts.graph_avg_minutes)
         vals = list(stats(averaged)[:2]) + [data.min(), data.max()]
-        averaged_sp = graph_average(sp, opts.graph_avg_minutes) if sp is not None else None
-        vals += list(stats(averaged_sp)[:2]) if averaged_sp is not None else [None] * 2
         for col, value in enumerate(vals, 3):
             _val(ws, r, col, value, f.num(family))
         r += 1
@@ -325,40 +322,60 @@ def _chamber_recap(ws, f, ctx, r):
     r += 2
     ws.write(r, 0, "Date", f.hdr)
     col = 1
-    for sensor, label, _, _, sp in entries:
-        width = 4 + (2 if sp is not None else 0)
-        ws.merge_range(r, col, r, col + width - 1, label, headers[sensor.upper()])
-        col += width
+    for sensor, label, _, _ in entries:
+        ws.merge_range(r, col, r, col + 3, label, headers[sensor.upper()])
+        col += 4
     r += 1
     ws.write(r, 0, "Date", f.hdr)
     col = 1
-    for sensor, _, _, _, sp in entries:
-        for name in names + (target_names if sp is not None else []):
+    for sensor, _, _, _ in entries:
+        for name in names:
             ws.write(r, col, name, headers[sensor.upper()])
             col += 1
     ws.set_row(r, 34)
     r += 1
     grouped = []
-    for _, _, _, data, sp in entries:
+    for _, _, _, data in entries:
         averaged = graph_average(data, opts.graph_avg_minutes)
-        target = graph_average(sp, opts.graph_avg_minutes) if sp is not None else None
-        grouped.append((data.groupby(data.index.normalize()), averaged.groupby(averaged.index.normalize()),
-                        target.groupby(target.index.normalize()) if target is not None else None))
-    days = sorted(set().union(*(set(raw.groups) | set(avg.groups) for raw, avg, _ in grouped)))
+        grouped.append((data.groupby(data.index.normalize()), averaged.groupby(averaged.index.normalize())))
+    days = sorted(set().union(*(set(raw.groups) | set(avg.groups) for raw, avg in grouped)))
     for day in days:
         ws.write_datetime(r, 0, day.to_pydatetime(), f.date)
         col = 1
-        for (_, _, family, _, sp), (data_groups, avg_groups, sp_groups) in zip(entries, grouped):
+        for (_, _, family, _), (data_groups, avg_groups) in zip(entries, grouped):
             data = data_groups.get_group(day) if day in data_groups.groups else None
             averaged = avg_groups.get_group(day) if day in avg_groups.groups else None
             values = list(stats(averaged)[:2]) if averaged is not None else [None] * 2
             values += [data.min(), data.max()] if data is not None else [None] * 2
-            if sp is not None:
-                target = sp_groups.get_group(day) if day in sp_groups.groups else None
-                values += list(stats(target)[:2]) if target is not None else [None] * 2
             for value in values:
                 _val(ws, r, col, value, f.num(family))
                 col += 1
+        r += 1
+    return r + 1
+
+
+def _recap_setpoints(ws, f, ctx, r):
+    rows = []
+    chans = sorted(ctx["chans"], key=lambda c: (treatment_of(c, ctx["opts"]), c.sensor, c.family))
+    for c in chans:
+        treatment = treatment_of(c, ctx["opts"])
+        for sp in active(ctx["opts"]):
+            mask = sp._valid(c.data.index)
+            if sp.matches(c, treatment) and mask.any():
+                dates = c.data.index[mask]
+                period = f"{dates.min():%d/%m/%Y} → {dates.max():%d/%m/%Y}"
+                rows.append((treatment or "Tous", c.sensor, c.column, period, sp.summary(c.unit)))
+    if not rows:
+        return r
+    ws.write(r, 0, "Consignes de l'expérimentation (valeurs programmées)", f.h1)
+    ws.write(r + 1, 0, "Règles configurées : voie prioritaire sur famille, traitement sur règle générale.", f.note)
+    ws.write_row(r + 2, 0, ["Traitement", "Chambre", "Voie", "Validité"], f.hdr)
+    ws.merge_range(r + 2, 4, r + 2, 13, "Jour, nuit, pic et transitions", f.hdr)
+    r += 3
+    for treatment, sensor, label, period, description in rows:
+        ws.set_row(r, 32)
+        ws.write_row(r, 0, [treatment, sensor, label, period], f.cell)
+        ws.merge_range(r, 4, r, 13, description, f.wrap)
         r += 1
     return r + 1
 
@@ -376,9 +393,12 @@ def _recap(ws, f, ctx):
     t1 = max(c.data.index.max() for c in chans)
     ws.set_column(0, 0, 30)
     ws.set_column(1, 60, 11)
+    ws.set_column(2, 2, 19)
+    ws.set_column(3, 3, 30)
     ws.write(0, 0, "RECAP", f.title)
     ws.write(1, 0, f"Période : {t0:%d/%m/%Y %H:%M} → {t1:%d/%m/%Y %H:%M} – {len(chans)} voie(s)")
     r = 3
+    r = _recap_setpoints(ws, f, ctx, r)
     if opts.recap_daynight:
         r = _chamber_recap(ws, f, ctx, r)
 

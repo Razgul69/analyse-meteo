@@ -106,7 +106,7 @@ def run(sources, opts: Options, log=print, progress=lambda p: None):
         else:
             tmp = Path(tempfile.mkdtemp(prefix="capteurs2excel_"))
             png_dir = tmp
-        ctx["pngs"] = make_graphs(chans, opts, png_dir, out.stem, log)
+        ctx["pngs"], ctx["graph_axes"] = make_graphs(chans, opts, png_dir, out.stem, log)
     progress(60)
 
     try:
